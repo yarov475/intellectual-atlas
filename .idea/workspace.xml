@@ -4,14 +4,12 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="66d471d7-94e6-480c-8bbd-fcc6f6fc6210" name="Changes" comment="">
-      <change afterPath="$PROJECT_DIR$/.idea/INTELLECTUAL_ATLAS.iml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/.idea/inspectionProfiles/profiles_settings.xml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/.idea/modules.xml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/.idea/vcs.xml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/harvest_texts.py" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/scaner.py" afterDir="false" />
+    <list default="true" id="66d471d7-94e6-480c-8bbd-fcc6f6fc6210" name="Changes" comment="innit">
+      <change afterPath="$PROJECT_DIR$/atlas/archive_inspector.py" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/atlas/doc_inspector.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/.idea/INTELLECTUAL_ATLAS.iml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/INTELLECTUAL_ATLAS.iml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/harvest_texts.py" beforeDir="false" afterPath="$PROJECT_DIR$/harvest_texts.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -26,6 +24,11 @@
     </option>
   </component>
   <component name="Git.Settings">
+    <option name="RECENT_BRANCH_BY_REPOSITORY">
+      <map>
+        <entry key="$PROJECT_DIR$" value="new-ssacanner" />
+      </map>
+    </option>
     <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
   </component>
   <component name="ProjectColorInfo"><![CDATA[{
@@ -33,6 +36,9 @@
   "fromUser": false
 }]]></component>
   <component name="ProjectId" id="3MhlG1o64oYWVy7izW6FHmk3AUz" />
+  <component name="ProjectLevelVcsManager">
+    <ConfirmationsSetting value="2" id="Add" />
+  </component>
   <component name="ProjectViewState">
     <option name="hideEmptyMiddlePackages" value="true" />
     <option name="showLibraryContents" value="true" />
@@ -48,7 +54,7 @@
     "RunOnceActivity.git.unshallow": "true",
     "RunOnceActivity.typescript.service.memoryLimit.init": "true",
     "codeWithMe.voiceChat.enabledByDefault": "false",
-    "git-widget-placeholder": "master",
+    "git-widget-placeholder": "CLASSIFIER",
     "last_opened_file_path": "D:/pyAPPs/PythonProject/INTELLECTUAL_ATLAS/storage/originals",
     "node.js.detected.package.jshint": "true",
     "node.js.selected.package.jshint": "",
@@ -76,9 +82,23 @@
       <option name="presentableId" value="Default" />
       <updated>1795810580396</updated>
     </task>
+    <task id="LOCAL-00001" summary="innit">
+      <option name="closed" value="true" />
+      <created>1795813904982</created>
+      <option name="number" value="00001" />
+      <option name="presentableId" value="LOCAL-00001" />
+      <option name="project" value="LOCAL" />
+      <updated>1795813904982</updated>
+    </task>
+    <option name="localTasksCounter" value="2" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
     <option name="version" value="3" />
+  </component>
+  <component name="VcsManagerConfiguration">
+    <MESSAGE value="штше" />
+    <MESSAGE value="innit" />
+    <option name="LAST_COMMIT_MESSAGE" value="innit" />
   </component>
 </project>

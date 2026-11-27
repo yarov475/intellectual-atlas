@@ -3,6 +3,10 @@
   <component name="NewModuleRootManager">
     <content url="file://$MODULE_DIR$">
       <excludeFolder url="file://$MODULE_DIR$/.venv" />
+      <excludeFolder url="file://$MODULE_DIR$/database" />
+      <excludeFolder url="file://$MODULE_DIR$/exports" />
+      <excludeFolder url="file://$MODULE_DIR$/index" />
+      <excludeFolder url="file://$MODULE_DIR$/storage" />
     </content>
     <orderEntry type="jdk" jdkName="D:\pyAPPs\PythonProject\INTELLECTUAL_ATLAS\.venv" jdkType="Python SDK" />
     <orderEntry type="sourceFolder" forTests="false" />
