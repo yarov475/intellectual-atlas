@@ -1,12 +1,16 @@
 import datetime
+import re
 import sqlite3
 from pathlib import Path
 
 from atlas.bib_matcher import extract_bibliography_from_paragraphs, match_short_ref_to_gost
 from atlas.config import BASE_DIR, REPORTS_DIR
 from atlas.db import log_audit
+from atlas.doc_inspector import compute_file_sha256
 from atlas.docx_footnote_parser import parse_docx_with_footnotes
 from atlas.quote_regex_parser import find_article_quotes_and_refs
+
+TAM_ZHE_PATTERN = re.compile(r"^(?:там\s*же|ibid\.?)\b", flags=re.IGNORECASE)
 
 
 def init_citations_table(conn: sqlite3.Connection) -> None:
@@ -56,14 +60,12 @@ def _save_bib_entries(
     return len(bib_entries)
 
 
-def scan_all_citations(
+def _resolve_target_files(
     conn: sqlite3.Connection,
-    only_mine: bool = True,
-    target_path: Path | None = None,
-) -> dict[str, int]:
-    init_citations_table(conn)
-    now = datetime.datetime.now().isoformat(timespec="seconds")
-
+    only_mine: bool,
+    target_path: Path | None,
+    now: str,
+) -> list[sqlite3.Row]:
     if target_path is not None:
         resolved = target_path.resolve()
         if resolved.is_file():
@@ -75,9 +77,8 @@ def scan_all_citations(
                 ).fetchall()
             except ValueError:
                 files = []
-            # Если файл указан напрямую из внешней папки и его ещё нет в files — добавляем временную запись
+
             if not files and resolved.exists():
-                from atlas.doc_inspector import compute_file_sha256
                 sha = compute_file_sha256(resolved)
                 rel_custom = str(resolved)
                 conn.execute(
@@ -86,38 +87,64 @@ def scan_all_citations(
                     (rel_path, file_name, extension, size_bytes, sha256, source_container, normalized_stem, first_seen_at, last_seen_at)
                     VALUES (?, ?, ?, ?, ?, 'custom_path', ?, ?, ?)
                     """,
-                    (rel_custom, resolved.name, resolved.suffix.lower(), resolved.stat().st_size, sha, resolved.stem.lower(), now, now),
+                    (
+                        rel_custom,
+                        resolved.name,
+                        resolved.suffix.lower(),
+                        resolved.stat().st_size,
+                        sha,
+                        resolved.stem.lower(),
+                        now,
+                        now,
+                    ),
                 )
                 conn.commit()
                 files = conn.execute(
                     "SELECT id, rel_path, file_name, extension FROM files WHERE rel_path = ?",
                     (rel_custom,),
                 ).fetchall()
-        elif resolved.is_dir():
+            return files
+
+        if resolved.is_dir():
             try:
                 rel_dir = str(resolved.relative_to(BASE_DIR))
-                files = conn.execute(
+                return conn.execute(
                     "SELECT id, rel_path, file_name, extension FROM files WHERE extension IN ('.docx', '.pdf', '.txt', '.md') AND rel_path LIKE ?",
                     (f"{rel_dir}%",),
                 ).fetchall()
             except ValueError:
-                files = []
-        else:
-            files = []
-    else:
-        query = "SELECT id, rel_path, file_name, extension FROM files WHERE extension IN ('.docx', '.pdf', '.txt', '.md')"
-        if only_mine:
-            query += " AND (rel_path LIKE '%harvested\\mine\\%' OR source_container = 'originals')"
-        files = conn.execute(query).fetchall()
+                return []
+        return []
 
-    # Очищаем старые цитаты только для проверяемых файлов (а не всю таблицу)
+    query = "SELECT id, rel_path, file_name, extension FROM files WHERE extension IN ('.docx', '.pdf', '.txt', '.md')"
+    if only_mine:
+        query += " AND (rel_path LIKE '%harvested\\mine\\%' OR source_container = 'originals')"
+    return conn.execute(query).fetchall()
+
+
+def scan_all_citations(
+    conn: sqlite3.Connection,
+    only_mine: bool = True,
+    target_path: Path | None = None,
+) -> dict[str, int]:
+    init_citations_table(conn)
+    now = datetime.datetime.now().isoformat(timespec="seconds")
+
+    files = _resolve_target_files(conn, only_mine, target_path, now)
     file_ids = [f["id"] for f in files]
     if file_ids:
         placeholders = ",".join("?" for _ in file_ids)
         conn.execute(f"DELETE FROM citations WHERE file_id IN ({placeholders})", file_ids)
         conn.execute(f"DELETE FROM bibliography_entries WHERE file_id IN ({placeholders})", file_ids)
 
-    stats = {"files": len(files), "bib_entries": 0, "footnote": 0, "matched_gost": 0, "direct_quote": 0, "inline_ref": 0}
+    stats = {
+        "files": len(files),
+        "bib_entries": 0,
+        "footnote": 0,
+        "matched_gost": 0,
+        "direct_quote": 0,
+        "inline_ref": 0,
+    }
 
     for f in files:
         file_id = f["id"]
@@ -130,10 +157,19 @@ def scan_all_citations(
             bib_entries = extract_bibliography_from_paragraphs(paragraphs)
             stats["bib_entries"] += _save_bib_entries(conn, file_id, bib_entries)
 
+            last_gost_match = ""
             for item in linked_footnotes:
-                gost_match = match_short_ref_to_gost(item["fn_text"], bib_entries)
+                fn_clean = item["fn_text"].strip()
+                if TAM_ZHE_PATTERN.match(fn_clean):
+                    gost_match = f"{last_gost_match} [через «Там же»]" if last_gost_match else ""
+                else:
+                    gost_match = str(match_short_ref_to_gost(fn_clean, bib_entries) or "")
+                    if gost_match:
+                        last_gost_match = gost_match
+
                 if gost_match:
                     stats["matched_gost"] += 1
+
                 q_or_claim = item["quote_text"] if item["quote_text"] else item["context"][:350]
                 conn.execute(
                     """
@@ -164,7 +200,7 @@ def scan_all_citations(
         for b in blocks:
             loc = f"{b['locator']} ({b['section_title']})"
             for c_type, q_text, s_ref in find_article_quotes_and_refs(b["content"]):
-                gost_match = match_short_ref_to_gost(s_ref, bib_entries)
+                gost_match = str(match_short_ref_to_gost(s_ref, bib_entries) or "")
                 if gost_match:
                     stats["matched_gost"] += 1
                 conn.execute(
@@ -192,10 +228,9 @@ def write_citations_report(conn: sqlite3.Connection, stats: dict[str, int]) -> P
         JOIN files f ON c.file_id = f.id
         WHERE c.citation_type = 'footnote'
         ORDER BY f.file_name, c.id
-        LIMIT 250
+        LIMIT 300
         """
     ).fetchall()
-
 
     lines = [
         "# INTELLECTUAL ATLAS 1.0 — Реестр цитат, подстрочных сносок и источников по ГОСТ",
@@ -219,6 +254,7 @@ def write_citations_report(conn: sqlite3.Connection, stats: dict[str, int]) -> P
         if r["full_gost_ref"]:
             lines.append(f"- **Полный источник (ГОСТ):** {r['full_gost_ref']}")
         else:
+
             lines.append("- **Полный источник (ГОСТ):** _не сопоставлено автоматически (проверить в списке литературы оригинала)_")
         lines.append(f"> {r['quote_text']}")
         lines.append("")
