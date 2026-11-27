@@ -1,11 +1,8 @@
 import re
 
-BIB_HEADERS = (
-    "список литературы",
-    "библиографический список",
-    "литература",
-    "источники и литература",
-    "references",
+BIB_PATTERN = re.compile(
+    r"^(?:\d+[\.\)]\s*)?(?:список\s+(?:использованн\w+\s+)?(?:источников\s+и\s+)?литератур\w+|библиографическ\w+\s+список|литература|references)\s*[:\.]?$",
+    flags=re.IGNORECASE,
 )
 
 
@@ -17,11 +14,11 @@ def extract_author_key(gost_line: str) -> str:
 
 
 def extract_bibliography_from_paragraphs(paragraphs: list[str]) -> list[tuple[int, str, str]]:
-    """Находит раздел 'Список литературы' и извлекает записи ГОСТ."""
+    """Находит раздел ЛИТЕРАТУРА (с конца документа) и извлекает все записи ГОСТ."""
     bib_start_idx = None
-    for idx, p in enumerate(paragraphs):
-        norm = re.sub(r"[:\.\s]+$", "", p.strip().lower())
-        if norm in BIB_HEADERS and len(p.strip()) < 45:
+    for idx in range(len(paragraphs) - 1, -1, -1):
+        clean_p = re.sub(r"\s+", " ", paragraphs[idx]).strip()
+        if len(clean_p) < 70 and BIB_PATTERN.match(clean_p):
             bib_start_idx = idx + 1
             break
 
@@ -32,10 +29,13 @@ def extract_bibliography_from_paragraphs(paragraphs: list[str]) -> list[tuple[in
     entry_num = 0
     for p in paragraphs[bib_start_idx:]:
         line = re.sub(r"\s+", " ", p).strip()
-        if len(line) < 20:
+        if len(line) < 15:
             continue
-        if re.match(r"^приложение\s+\d*", line.lower()):
+        if re.match(r"^приложение\s*\d*", line.lower()) or re.match(r"^[\d\.,;\-\s]+$", line):
             break
+        if not re.search(r"[а-яёa-zA-ZА-ЯЁ]{3,}", line):
+            continue
+
         num_match = re.match(r"^(\d+)[\.\)]\s*(.+)", line)
         if num_match:
             entry_num = int(num_match.group(1))
@@ -48,11 +48,11 @@ def extract_bibliography_from_paragraphs(paragraphs: list[str]) -> list[tuple[in
 
 
 def match_short_ref_to_gost(short_ref: str, bib_entries: list[tuple[int, str, str]]) -> str:
-    """Сопоставляет краткую сноску или номер в скобках с полной записью ГОСТ."""
+    """Сопоставляет краткую сноску с полной записью ГОСТ из списка литературы."""
     if not bib_entries or not short_ref:
         return ""
 
-    # 1. Ссылка вида или [12, с. 45] — поиск по номеру в списке литературы
+    # 1. Если ссылка начинается с номера в скобках
     num_m = re.match(r"^\[(\d+)", short_ref.strip())
     if num_m:
         target_num = int(num_m.group(1))
@@ -64,22 +64,23 @@ def match_short_ref_to_gost(short_ref: str, bib_entries: list[tuple[int, str, st
     author_m = re.search(r"([А-ЯЁA-Z][а-яёa-zA-ZА-ЯЁ\-]{2,})", short_ref)
     if author_m:
         key = author_m.group(1).lower()
+        stem_key = key[:6] if len(key) >= 6 else key
         candidates = [
             full_ref
             for _, full_ref, a_key in bib_entries
-            if a_key == key or key in full_ref.lower()[:60]
+            if a_key.startswith(stem_key) or stem_key in full_ref.lower()[:60]
         ]
         if len(candidates) == 1:
-            return candidates
+            return next(iter(candidates))
         elif len(candidates) > 1:
             words = [
                 w.lower()
                 for w in re.findall(r"[а-яёa-zA-ZА-ЯЁ]{6,}", short_ref)
-                if w.lower() not in {"указ", "соч", "цит", "там"}
+                if w.lower() not in {"указ", "соч", "цит", "там", "изд", "пер"}
             ]
             for cand in candidates:
                 if any(w in cand.lower() for w in words):
                     return cand
-            return candidates + " [уточнить издание]"
+            return f"{next(iter(candidates))} [уточнить издание]"
 
     return ""

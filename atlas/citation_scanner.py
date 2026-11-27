@@ -190,11 +190,12 @@ def write_citations_report(conn: sqlite3.Connection, stats: dict[str, int]) -> P
         SELECT c.citation_type, c.locator, c.quote_text, c.short_ref, c.full_gost_ref, f.file_name, f.rel_path, f.sha256
         FROM citations c
         JOIN files f ON c.file_id = f.id
-        WHERE c.citation_type IN ('footnote', 'direct_quote')
+        WHERE c.citation_type = 'footnote'
         ORDER BY f.file_name, c.id
-        LIMIT 200
+        LIMIT 250
         """
     ).fetchall()
+
 
     lines = [
         "# INTELLECTUAL ATLAS 1.0 — Реестр цитат, подстрочных сносок и источников по ГОСТ",

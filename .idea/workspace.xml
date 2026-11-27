@@ -5,11 +5,10 @@
   </component>
   <component name="ChangeListManager">
     <list default="true" id="66d471d7-94e6-480c-8bbd-fcc6f6fc6210" name="Changes" comment="innit">
-      <change afterPath="$PROJECT_DIR$/atlas/archive_inspector.py" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/atlas/doc_inspector.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/.idea/INTELLECTUAL_ATLAS.iml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/INTELLECTUAL_ATLAS.iml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/harvest_texts.py" beforeDir="false" afterPath="$PROJECT_DIR$/harvest_texts.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/atlas/bib_matcher.py" beforeDir="false" afterPath="$PROJECT_DIR$/atlas/bib_matcher.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/atlas/citation_scanner.py" beforeDir="false" afterPath="$PROJECT_DIR$/atlas/citation_scanner.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/atlas/docx_footnote_parser.py" beforeDir="false" afterPath="$PROJECT_DIR$/atlas/docx_footnote_parser.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -54,7 +53,7 @@
     "RunOnceActivity.git.unshallow": "true",
     "RunOnceActivity.typescript.service.memoryLimit.init": "true",
     "codeWithMe.voiceChat.enabledByDefault": "false",
-    "git-widget-placeholder": "CLASSIFIER",
+    "git-widget-placeholder": "feat/citations-gost-fix",
     "last_opened_file_path": "D:/pyAPPs/PythonProject/INTELLECTUAL_ATLAS/storage/originals",
     "node.js.detected.package.jshint": "true",
     "node.js.selected.package.jshint": "",
