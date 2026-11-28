@@ -61,13 +61,24 @@ def classify_authorship(
     author_markers: list[str],
     topic_markers: list[str],
 ) -> tuple[str, str]:
+    name_lower = virtual_name.lower()
     meta_zone = f"{virtual_name} {meta_author}".lower()
     text_zone = f"{cleaned_text[:3000]} {cleaned_text[-2000:]}".lower()
 
+    # 1. Если фамилия автора стоит прямо в имени файла — это 100% ваш текст (даже если PDF большой)
+    for marker in author_markers:
+        if marker.lower() in name_lower:
+            return "mine", f"маркер автора в имени файла ({marker})"
+
+    # 2. Защита от чужих книг и многотомников: большой объём без полного ФИО в начале/конце -> в библиотеку
+    if len(cleaned_text) > 180_000 and "ярочкин дмитрий" not in text_zone:
+        return "external_or_books", "крупная книга / монография другого автора"
+
+    # 3. Проверка метаданных и начала/конца текста
     for marker in author_markers:
         m = marker.lower()
         if m in meta_zone:
-            return "mine", f"автор в имени/метаданных ({marker})"
+            return "mine", f"автор в метаданных ({marker})"
         if m in text_zone:
             return "mine", f"автор в тексте ({marker})"
 

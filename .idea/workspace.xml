@@ -6,9 +6,8 @@
   <component name="ChangeListManager">
     <list default="true" id="66d471d7-94e6-480c-8bbd-fcc6f6fc6210" name="Changes" comment="innit">
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/atlas/bib_matcher.py" beforeDir="false" afterPath="$PROJECT_DIR$/atlas/bib_matcher.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/atlas/citation_scanner.py" beforeDir="false" afterPath="$PROJECT_DIR$/atlas/citation_scanner.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/atlas/docx_footnote_parser.py" beforeDir="false" afterPath="$PROJECT_DIR$/atlas/docx_footnote_parser.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/atlas/config.py" beforeDir="false" afterPath="$PROJECT_DIR$/atlas/config.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/atlas/doc_inspector.py" beforeDir="false" afterPath="$PROJECT_DIR$/atlas/doc_inspector.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -30,10 +29,10 @@
     </option>
     <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
   </component>
-  <component name="ProjectColorInfo"><![CDATA[{
-  "associatedIndex": 3,
-  "fromUser": false
-}]]></component>
+  <component name="ProjectColorInfo">{
+  &quot;associatedIndex&quot;: 3,
+  &quot;fromUser&quot;: false
+}</component>
   <component name="ProjectId" id="3MhlG1o64oYWVy7izW6FHmk3AUz" />
   <component name="ProjectLevelVcsManager">
     <ConfirmationsSetting value="2" id="Add" />
@@ -42,25 +41,25 @@
     <option name="hideEmptyMiddlePackages" value="true" />
     <option name="showLibraryContents" value="true" />
   </component>
-  <component name="PropertiesComponent"><![CDATA[{
-  "keyToString": {
-    "ModuleVcsDetector.initialDetectionPerformed": "true",
-    "Python.harvest_texts.executor": "Run",
-    "Python.run_text_pipeline.executor": "Run",
-    "Python.scaner.executor": "Run",
-    "Python.vectorizer.executor": "Run",
-    "RunOnceActivity.ShowReadmeOnStart": "true",
-    "RunOnceActivity.git.unshallow": "true",
-    "RunOnceActivity.typescript.service.memoryLimit.init": "true",
-    "codeWithMe.voiceChat.enabledByDefault": "false",
-    "git-widget-placeholder": "feat/citations-gost-fix",
-    "last_opened_file_path": "D:/pyAPPs/PythonProject/INTELLECTUAL_ATLAS/storage/originals",
-    "node.js.detected.package.jshint": "true",
-    "node.js.selected.package.jshint": "",
-    "nodejs_package_manager_path": "npm",
-    "python.packages.toolwindow.project.migrated.to.right.top.v2": "true"
+  <component name="PropertiesComponent">{
+  &quot;keyToString&quot;: {
+    &quot;ModuleVcsDetector.initialDetectionPerformed&quot;: &quot;true&quot;,
+    &quot;Python.harvest_texts.executor&quot;: &quot;Run&quot;,
+    &quot;Python.run_text_pipeline.executor&quot;: &quot;Run&quot;,
+    &quot;Python.scaner.executor&quot;: &quot;Run&quot;,
+    &quot;Python.vectorizer.executor&quot;: &quot;Run&quot;,
+    &quot;RunOnceActivity.ShowReadmeOnStart&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.typescript.service.memoryLimit.init&quot;: &quot;true&quot;,
+    &quot;codeWithMe.voiceChat.enabledByDefault&quot;: &quot;false&quot;,
+    &quot;git-widget-placeholder&quot;: &quot;feat/citations-gost-fix&quot;,
+    &quot;last_opened_file_path&quot;: &quot;D:/pyAPPs/PythonProject/INTELLECTUAL_ATLAS/storage/originals&quot;,
+    &quot;node.js.detected.package.jshint&quot;: &quot;true&quot;,
+    &quot;node.js.selected.package.jshint&quot;: &quot;&quot;,
+    &quot;nodejs_package_manager_path&quot;: &quot;npm&quot;,
+    &quot;python.packages.toolwindow.project.migrated.to.right.top.v2&quot;: &quot;true&quot;
   }
-}]]></component>
+}</component>
   <component name="RecentsManager">
     <key name="CopyFile.RECENT_KEYS">
       <recent name="D:\pyAPPs\PythonProject\INTELLECTUAL_ATLAS\storage\originals" />
