@@ -12,6 +12,7 @@ from atlas.citation_scanner import scan_all_citations, write_citations_report
 from atlas.db import get_connection
 from atlas.idea_extractor import extract_ideas_from_unique_blocks
 from atlas.idea_graph_exporter import export_ideas_graph_to_obsidian
+from atlas.media_transcriber import download_from_links_file, transcribe_all_media
 from atlas.search_engine import rebuild_packed_index, semantic_search
 from atlas.text_condenser import condense_docx_to_markdown
 from atlas.text_extractor import extract_all_documents
@@ -25,6 +26,7 @@ def cmd_status(_args: argparse.Namespace) -> None:
     with get_connection() as conn:
         total_files = conn.execute("SELECT COUNT(*) FROM files").fetchone()
         mine_files = conn.execute("SELECT COUNT(*) FROM files WHERE rel_path LIKE '%harvested\\mine\\%'").fetchone()
+        media_files = conn.execute("SELECT COUNT(*) FROM files WHERE source_container = 'media_archive'").fetchone()
         baseline_row = conn.execute("SELECT file_name FROM files WHERE is_baseline = 1 LIMIT 1").fetchone()
         total_blocks = conn.execute("SELECT COUNT(*) FROM text_blocks").fetchone()
         unique_blocks = conn.execute("SELECT COUNT(*) FROM text_blocks WHERE status = 'unique'").fetchone()
@@ -35,6 +37,7 @@ def cmd_status(_args: argparse.Namespace) -> None:
     print("\n=== INTELLECTUAL ATLAS 1.0 — СВОДКА СИСТЕМЫ ===")
     print(f"Всего файлов в базе:          {total_files}")
     print(f"Ваших документов (mine):      {mine_files}")
+    print(f"Медиазаписей расшифровано:    {media_files}")
     print(f"Эталонная монография:         {baseline_row['file_name'] if baseline_row else 'не задана'}")
     print(f"Текстовых блоков всего:       {total_blocks} (уникальных: {unique_blocks})")
     print(f"Извлечено авторских идей:     {ideas_cnt}")
@@ -60,7 +63,7 @@ def cmd_search(args: argparse.Namespace) -> None:
 
     print(f"\nРезультаты смыслового поиска по запросу: «{args.query}»\n" + "-" * 70)
     for i, h in enumerate(hits, 1):
-        tag = "[ЭТАЛОН PhD]" if h["is_baseline"] else "[АРХИВ / СТАТЬЯ]"
+        tag = "[ЭТАЛОН PhD]" if h["is_baseline"] else "[АРХИВ / СТАТЬЯ / ЭФИР]"
         print(f"{i}. {tag} Сходство: {h['score']} | {h['file_name']}")
         print(f"   Место: {h['section_title']} ({h['locator']})")
         if h["idea_title"]:
@@ -136,6 +139,17 @@ def cmd_audit(args: argparse.Namespace) -> None:
             print(f"[OK] Отчёт аудита создан: {rep}")
 
 
+def cmd_media(args: argparse.Namespace) -> None:
+    if args.download or args.url:
+        download_from_links_file(single_url=args.url)
+    with get_connection() as conn:
+        cnt = transcribe_all_media(conn, model_size=args.model)
+        if cnt > 0:
+            cnt_idx = rebuild_packed_index(conn)
+            print(f"[OK] Быстрый поисковый индекс обновлён: {cnt_idx} блоков.")
+    print(f"[OK] Медиаархив обновлён (новых расшифровок: {cnt})")
+
+
 def cmd_backup(args: argparse.Namespace) -> None:
     dest = Path(args.dest) if args.dest else None
     bkp = create_atlas_backup(backup_dir=dest, include_originals=args.with_originals)
@@ -187,11 +201,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_aud.add_argument("--apply", action="store_true", help="Применить пометки BOOK из CSV")
     p_aud.set_defaults(func=cmd_audit)
 
+    p_med = sub.add_parser("media", help="Скачать эфиры и расшифровать аудио/видео на GPU")
+    p_med.add_argument("--download", action="store_true", help="Скачать ссылки из inbox/media_links.txt")
+    p_med.add_argument("--url", type=str, default="", help="Одиночная ссылка на видео/подкаст")
+    p_med.add_argument("--model", type=str, default="large-v3", help="Модель Whisper (по умолчанию large-v3)")
+    p_med.set_defaults(func=cmd_media)
     p_bkp = sub.add_parser("backup", help="Создать резервную копию базы, отчётов и Obsidian")
     p_bkp.add_argument("--dest", type=str, default="", help="Папка назначения для бэкапа")
     p_bkp.add_argument("--with-originals", action="store_true", help="Включить папку storage/originals")
     p_bkp.set_defaults(func=cmd_backup)
-
     return parser
 
 
