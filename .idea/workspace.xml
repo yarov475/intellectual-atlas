@@ -6,7 +6,6 @@
   <component name="ChangeListManager">
     <list default="true" id="66d471d7-94e6-480c-8bbd-fcc6f6fc6210" name="Changes" comment="innit">
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/atlas/config.py" beforeDir="false" afterPath="$PROJECT_DIR$/atlas/config.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/atlas/doc_inspector.py" beforeDir="false" afterPath="$PROJECT_DIR$/atlas/doc_inspector.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />

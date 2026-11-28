@@ -55,32 +55,28 @@ def extract_preview_and_author(path: Path, size_bytes: int) -> tuple[str, str]:
 
 
 def classify_authorship(
-    virtual_name: str,
-    cleaned_text: str,
-    meta_author: str,
-    author_markers: list[str],
-    topic_markers: list[str],
+        virtual_name: str,
+        cleaned_text: str,
+        meta_author: str,
+        author_markers: list[str],
+        topic_markers: list[str],
 ) -> tuple[str, str]:
     name_lower = virtual_name.lower()
-    meta_zone = f"{virtual_name} {meta_author}".lower()
-    text_zone = f"{cleaned_text[:3000]} {cleaned_text[-2000:]}".lower()
+    meta_lower = meta_author.lower()
+    # Проверяем только шапку документа (первые 450 символов), а не конец, где чужие списки литературы!
+    header_zone = cleaned_text[:450].lower()
 
-    # 1. Если фамилия автора стоит прямо в имени файла — это 100% ваш текст (даже если PDF большой)
-    for marker in author_markers:
-        if marker.lower() in name_lower:
-            return "mine", f"маркер автора в имени файла ({marker})"
-
-    # 2. Защита от чужих книг и многотомников: большой объём без полного ФИО в начале/конце -> в библиотеку
-    if len(cleaned_text) > 180_000 and "ярочкин дмитрий" not in text_zone:
-        return "external_or_books", "крупная книга / монография другого автора"
-
-    # 3. Проверка метаданных и начала/конца текста
     for marker in author_markers:
         m = marker.lower()
-        if m in meta_zone:
+        if m in name_lower:
+            return "mine", f"автор в имени файла ({marker})"
+        if m in meta_lower:
             return "mine", f"автор в метаданных ({marker})"
-        if m in text_zone:
-            return "mine", f"автор в тексте ({marker})"
+        if m in header_zone:
+            return "mine", f"автор в шапке документа ({marker})"
+
+    if len(cleaned_text) > 180_000 and "ярочкин дмитрий" not in header_zone:
+        return "external_or_books", "крупная книга / монография другого автора"
 
     for topic in topic_markers:
         if topic.lower() in cleaned_text:
@@ -89,4 +85,4 @@ def classify_authorship(
     if meta_author and len(meta_author) > 2:
         return "external_or_books", f"в метаданных другой автор: {meta_author[:60]}"
 
-    return "candidates", "автор не указан, требует проверки"
+    return "candidates", "требует ручной проверки или сверки с CV"
