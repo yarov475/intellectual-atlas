@@ -3,6 +3,14 @@ from pathlib import Path
 from atlas.monograph_assembler import assemble_article_draft
 from atlas.docx_rebuilder import rebuild_dissertation_docx
 from atlas.topic_clusterer import cluster_ideas_into_articles
+from atlas.book_interrogator import interrogate_new_book
+from atlas.version_comparator import compare_two_versions
+from atlas.workspace_manager import (
+    create_or_update_workspace,
+    get_active_workspace,
+    list_workspaces,
+    switch_workspace,
+)
 
 
 
@@ -31,6 +39,44 @@ from atlas.footnote_linker import backfill_docx_footnotes_to_blocks
 from atlas.text_extractor import extract_all_documents
 
 
+def cmd_workspace(args: argparse.Namespace) -> None:
+    with get_connection() as conn:
+        if args.ws_action == "list":
+            items = list_workspaces(conn)
+            print("\n=== РАБОЧИЕ ПРОСТРАНСТВА (СТАТЬИ И КНИГИ) ===")
+            for w in items:
+                mark = " [АКТИВНО]" if w["is_active"] else ""
+                print(f"- {w['name']}{mark} | Базовый файл: {w.get('file_name') or 'не задан'} | Режим: {w['default_scope']}")
+        elif args.ws_action == "create":
+            base_p = Path(args.base) if args.base else None
+            ws = create_or_update_workspace(conn, name=args.name, base_file=base_p, scope=args.scope)
+            print(f"[OK] Рабочее пространство «{ws['name']}» создано и активировано (база: {ws.get('file_name') or 'нет'}, режим: {ws['default_scope']}).")
+        elif args.ws_action == "use":
+            ws = switch_workspace(conn, name=args.name)
+            if not ws:
+                print(f"[ERR] Рабочее пространство «{args.name}» не найдено.")
+                raise SystemExit(1)
+            print(f"[OK] Активное пространство переключено на «{ws['name']}» (база: {ws.get('file_name') or 'нет'}, режим: {ws['default_scope']}).")
+
+
+def cmd_compare_versions(args: argparse.Namespace) -> None:
+    p_old, p_new = Path(args.old_file), Path(args.new_file)
+    if not p_old.exists() or not p_new.exists():
+        print("[ERR] Один из сравниваемых файлов не найден.")
+        raise SystemExit(1)
+    with get_connection() as conn:
+        out_md = compare_two_versions(conn, p_old, p_new)
+    print(f"[OK] Отчёт сравнения редакций сохранён в Obsidian: {out_md}")
+
+
+def cmd_ingest_book(args: argparse.Namespace) -> None:
+    b_path = Path(args.book_file)
+    if not b_path.exists():
+        print(f"[ERR] Файл книги не найден: {b_path}")
+        raise SystemExit(1)
+    with get_connection() as conn:
+        out_md = interrogate_new_book(conn, b_path, top_matches=args.matches)
+    print(f"[OK] Диалог с книгой завершён! Аргументы ЗА и ПРОТИВ сохранены в: {out_md}")
 
 def cmd_cluster_topics(args: argparse.Namespace) -> None:
     with get_connection() as conn:
@@ -85,12 +131,17 @@ def cmd_search(args: argparse.Namespace) -> None:
         if args.reindex:
             cnt = rebuild_packed_index(conn)
             print(f"[OK] Поисковый индекс пересобран: {cnt} блоков.")
+        ws = get_active_workspace(conn)
+        effective_scope = args.scope or ("fresh" if args.outside_phd else ws.get("default_scope", "all"))
         hits = semantic_search(
             conn,
             query=args.query,
             top_k=args.top,
             only_outside_baseline=args.outside_phd,
+            scope=effective_scope,
+            exclude_file_id=ws.get("base_file_id"),
         )
+
 
     if not hits:
         print("Ничего не найдено.")
@@ -306,6 +357,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_cls.add_argument("--articles", type=int, default=10, help="На сколько тематических статей разбить архив (по умолчанию 10)")
     p_cls.add_argument("--include-phd", action="store_true", help="Включить также идеи из защищённой диссертации")
     p_cls.set_defaults(func=cmd_cluster_topics)
+
+    p_search.add_argument("--scope", choices=["fresh", "with-phd", "all"], default="", help="Режим источников: fresh (вне статьи и PhD), with-phd (включая PhD), all")
+
+    p_ws = sub.add_parser("workspace", help="Управление рабочими пространствами (отдельные статьи и монография)")
+    p_ws.add_argument("ws_action", choices=["list", "create", "use"], help="Действие: list, create или use")
+    p_ws.add_argument("name", nargs="?", default="", help="Название рабочего пространства")
+    p_ws.add_argument("--base", type=str, default="", help="Путь к базовому .docx/.pdf файлу статьи")
+    p_ws.add_argument("--scope", choices=["fresh", "with-phd", "all"], default="fresh", help="Режим подбора источников по умолчанию")
+    p_ws.set_defaults(func=cmd_workspace)
+
+    p_cmp = sub.add_parser("compare-versions", help="Сравнить две редакции документа (что добавлено, удалено, переписано)")
+    p_cmp.add_argument("old_file", type=str, help="Путь к старой версии файла")
+    p_cmp.add_argument("new_file", type=str, help="Путь к новой версии файла")
+    p_cmp.set_defaults(func=cmd_compare_versions)
+
+    p_bk = sub.add_parser("ingest-book", help="Проанализировать новую книгу (.pdf/.docx) на аргументы ЗА и ПРОТИВ ваших идей")
+    p_bk.add_argument("book_file", type=str, help="Путь к файлу новой книги")
+    p_bk.add_argument("--matches", type=int, default=35, help="Сколько лучших пересечений проанализировать (по умолчанию 35)")
+    p_bk.set_defaults(func=cmd_ingest_book)
 
 
     return parser

@@ -61,14 +61,20 @@ def rebuild_packed_index(conn: sqlite3.Connection) -> int:
     np.savez(PACKED_INDEX_PATH, block_ids=np.array(valid_ids, dtype=np.int32), matrix=matrix)
     return len(valid_ids)
 
-
 def semantic_search(
     conn: sqlite3.Connection,
     query: str,
     top_k: int = 8,
     only_outside_baseline: bool = False,
+    scope: str = "all",
+    exclude_file_id: int | None = None,
 ) -> list[dict]:
-    """Ищет наиболее близкие по смыслу фрагменты из вашего архива и возвращает их с метаданными."""
+    """
+    Ищет наиболее близкие по смыслу фрагменты с учётом рабочего пространства:
+    - scope='fresh': исключает и базовый файл текущего пространства, и защищённую PhD
+    - scope='with-phd': исключает только базовый файл текущей статьи, но разрешает брать фрагменты из PhD
+    - scope='all': ищет по всему архиву без ограничений
+    """
     if not PACKED_INDEX_PATH.exists():
         print("[INFO] Первичная упаковка быстрого поискового индекса (займёт несколько секунд)...")
         rebuild_packed_index(conn)
@@ -102,7 +108,11 @@ def semantic_search(
 
         if not row:
             continue
-        if only_outside_baseline and row["is_baseline"] == 1:
+
+        # Фильтрация по рабочему пространству и диссертации
+        if exclude_file_id is not None and row["file_id"] == exclude_file_id:
+            continue
+        if (only_outside_baseline or scope == "fresh") and row["is_baseline"] == 1:
             continue
 
         idea_row = conn.execute(
@@ -125,8 +135,8 @@ def semantic_search(
                 "idea_thesis": idea_row["thesis"] if idea_row else "",
             }
         )
-
         if len(results) >= top_k:
             break
 
     return results
+
