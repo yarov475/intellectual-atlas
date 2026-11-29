@@ -91,7 +91,7 @@ def semantic_search(
 
         row = conn.execute(
             """
-            SELECT tb.id, tb.locator, tb.section_title, tb.content, tb.status,
+            SELECT tb.id, tb.file_id, tb.locator, tb.section_title, tb.content, tb.status,
                    f.file_name, f.rel_path, f.is_baseline
             FROM text_blocks tb
             JOIN files f ON tb.file_id = f.id
@@ -112,6 +112,8 @@ def semantic_search(
 
         results.append(
             {
+                "block_id": row["id"],
+                "file_id": row["file_id"],
                 "score": round(score, 3),
                 "file_name": row["file_name"],
                 "rel_path": row["rel_path"],
@@ -123,6 +125,7 @@ def semantic_search(
                 "idea_thesis": idea_row["thesis"] if idea_row else "",
             }
         )
+
         if len(results) >= top_k:
             break
 

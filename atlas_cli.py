@@ -22,11 +22,16 @@ from atlas.idea_graph_exporter import export_ideas_graph_to_obsidian
 from atlas.media_transcriber import download_from_links_file, transcribe_all_media
 from atlas.search_engine import rebuild_packed_index, semantic_search
 from atlas.text_condenser import condense_docx_to_markdown
-from atlas.text_extractor import extract_all_documents
+
 from atlas.vectorizer import analyze_block_similarities
 import harvest_texts
 import run_obsidian_export
 import scaner
+from atlas.footnote_linker import backfill_docx_footnotes_to_blocks
+from atlas.text_extractor import extract_all_documents
+
+
+
 def cmd_cluster_topics(args: argparse.Namespace) -> None:
     with get_connection() as conn:
         index_md = cluster_ideas_into_articles(
@@ -126,8 +131,10 @@ def cmd_citations(args: argparse.Namespace) -> None:
     with get_connection() as conn:
         extract_all_documents(conn)
         stats = scan_all_citations(conn, only_mine=not args.all, target_path=target)
+        bf_cnt = backfill_docx_footnotes_to_blocks(conn)
         report = write_citations_report(conn, stats)
-    print(f"[OK] Цитаты и сноски обработаны: {stats} -> {report}")
+    print(f"[OK] Цитаты и сноски обработаны: {stats} (привязано к блокам: {bf_cnt}) -> {report}")
+
 
 
 def cmd_ideas(args: argparse.Namespace) -> None:

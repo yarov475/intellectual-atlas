@@ -3,6 +3,8 @@ import json
 import re
 import sqlite3
 from pathlib import Path
+import xml.etree.ElementTree as ET
+from docx.oxml import parse_xml
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_COLOR_INDEX
@@ -20,7 +22,58 @@ COLOR_GREEN = RGBColor(0x00, 0x80, 0x00)   # Новые идеи и дополн
 COLOR_RED = RGBColor(0xCC, 0x00, 0x00)     # Кандидаты на удаление
 COLOR_BLUE = RGBColor(0x00, 0x55, 0xCC)    # Откуда перенести фрагмент
 
+def _append_real_word_footnote(doc: Document, paragraph, footnote_text: str) -> None:
+    """
+    Добавляет настоящую живую подстрочную сноску Word (в word/footnotes.xml и в конец абзаца)
+    с автоматическим присвоением следующего свободного номера сноски.
+    """
+    try:
+        footnotes_part = doc.part.part_related_by(
+            "http://openxmlformats.org"
+        )
+    except KeyError:
+        # Если в исходном документе не было ни одной сноски, добавляем текст в квадратных скобках
+        r_fallback = paragraph.add_run(f" [{footnote_text}]")
+        _format_run_preserving_footnotes(r_fallback, role="green_new", bold=False)
+        return
 
+    fn_root = footnotes_part.element
+    existing_ids = [
+        int(el.attrib.get(qn("w:id")))
+        for el in fn_root.findall(qn("w:footnote"))
+        if el.attrib.get(qn("w:id"), "").isdigit()
+    ]
+    next_id = (max(existing_ids) + 1) if existing_ids else 1
+
+    # Создаём узел <w:footnote> внизу страницы (Times New Roman 10 пт по стандарту сносок)
+    fn_xml = f"""
+    <w:footnote xmlns:w="http://openxmlformats.org" w:id="{next_id}">
+      <w:p>
+        <w:r>
+          <w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="20"/></w:rPr>
+          <w:footnoteRef/>
+        </w:r>
+        <w:r>
+          <w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="20"/></w:rPr>
+          <w:t xml:space="preserve"> {footnote_text}</w:t>
+        </w:r>
+      </w:p>
+    </w:footnote>
+    """
+    fn_root.append(parse_xml(fn_xml))
+
+    # Ставим надстрочный знак сноски в конец зелёного абзаца
+    ref_run_xml = f"""
+    <w:r xmlns:w="http://openxmlformats.org">
+      <w:rPr>
+        <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/>
+        <w:color w:val="008000"/>
+        <w:vertAlign w:val="superscript"/>
+      </w:rPr>
+      <w:footnoteReference w:id="{next_id}"/>
+    </w:r>
+    """
+    paragraph._element.append(parse_xml(ref_run_xml))
 def _apply_gost_page_and_style(doc: Document) -> None:
     """Настраивает поля и стиль Normal по ГОСТ Р 7.0.11-2011 (Times New Roman 14, 1.5 инт., отступ 1.25 см)."""
     for section in doc.sections:
@@ -313,12 +366,24 @@ def rebuild_dissertation_docx(
                     if h["idea_title"]
                     else h["content"]
                 )
-                _insert_gost_paragraph_before(
+                new_p = _insert_gost_paragraph_before(
                     anchor_p,
                     text_to_insert,
                     role="green_new",
                     note=f"НОВАЯ ИДЕЯ [Окно {w_idx + 1}/{limit_win}] ({h['file_name']}, {h['locator']})",
                 )
+                # Подтягиваем точные подстрочные сноски из исходного документа в виде живых сносок Word
+                fn_row = conn.execute(
+                    "SELECT footnotes_json FROM text_blocks WHERE id = ?",
+                    (h.get("block_id", -1),),
+                ).fetchone()
+                if fn_row and fn_row["footnotes_json"]:
+                    for fn_item in json.loads(fn_row["footnotes_json"]):
+                        fn_label = fn_item["text"]
+                        if fn_item.get("gost"):
+                            fn_label += f" // ГОСТ: {fn_item['gost']}"
+                        _append_real_word_footnote(doc, new_p, fn_label)
+
                 added_ideas_count += 1
                 added_chars_total += len(text_to_insert)
                 inserted_in_win += 1
