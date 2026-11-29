@@ -43,7 +43,7 @@ def suggest_citations_for_draft(conn: sqlite3.Connection, draft_text: str, top_k
         sim = float(query_vec @ q_vec)
         scored.append((sim, r))
 
-    scored.sort(key=lambda x: -x)
+    scored.sort(key=lambda item: item[0], reverse=True)
     results: list[dict] = []
     for sim, r in scored[:top_k]:
         src_kind = "Скан книги (зелёный маркер)" if r["citation_type"] == "book_green_quote" else "Сноска из диссертации"

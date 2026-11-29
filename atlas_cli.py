@@ -1,5 +1,9 @@
 import argparse
 from pathlib import Path
+from atlas.monograph_assembler import assemble_article_draft
+from atlas.docx_rebuilder import rebuild_dissertation_docx
+
+
 
 from atlas.author_auditor import apply_audit_decisions, audit_mine_folder
 from atlas.backup_manager import create_atlas_backup
@@ -23,6 +27,19 @@ import harvest_texts
 import run_obsidian_export
 import scaner
 
+def cmd_rebuild_docx(args: argparse.Namespace) -> None:
+    target = Path(args.file)
+    if not target.exists():
+        print(f"[ERR] Файл не найден: {target}")
+        raise SystemExit(1)
+    with get_connection() as conn:
+        out_docx = rebuild_dissertation_docx(
+            conn,
+            source_docx=target,
+            max_sections=args.sections,
+            ideas_per_section=args.ideas,
+        )
+    print(f"[OK] Пересобранный файл с 4-цветной разметкой сохранён: {out_docx}")
 
 def cmd_status(_args: argparse.Namespace) -> None:
     with get_connection() as conn:
@@ -183,11 +200,25 @@ def cmd_backup(args: argparse.Namespace) -> None:
     print(f"[OK] Резервная копия создана: {bkp} ({size_mb:.1f} МБ)")
 
 
+
+def cmd_assemble(args: argparse.Namespace) -> None:
+    with get_connection() as conn:
+        out_md = assemble_article_draft(
+            conn,
+            topic=args.topic,
+            top_blocks=args.blocks,
+            outside_phd_only=args.outside_phd,
+        )
+    print(f"[OK] Конструктор статьи/главы собран в Obsidian: {out_md}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="atlas_cli.py",
         description="INTELLECTUAL ATLAS 1.0 — Единый пульт управления научным архивом",
     )
+
+
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("status", help="Показать сводку по базе, идеям, сноскам и эталону").set_defaults(func=cmd_status)
@@ -239,6 +270,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_bkp.add_argument("--dest", type=str, default="", help="Папка назначения для бэкапа")
     p_bkp.add_argument("--with-originals", action="store_true", help="Включить папку storage/originals")
     p_bkp.set_defaults(func=cmd_backup)
+
+    p_asm = sub.add_parser("assemble", help="Собрать план-конструктор новой статьи или главы из фрагментов, идей и цитат ГОСТ")
+    p_asm.add_argument("topic", type=str, help="Тема будущей статьи или главы монографии")
+    p_asm.add_argument("--blocks", type=int, default=10, help="Сколько опорных фрагментов подобрать (по умолчанию 10)")
+    p_asm.add_argument("--outside-phd", action="store_true", help="Брать только материалы, не вошедшие в защищённую PhD")
+    p_asm.set_defaults(func=cmd_assemble)
+
+    p_reb = sub.add_parser("rebuild-docx",
+                           help="Пересобрать .docx диссертации с 4-цветной разметкой по ГОСТ (зелёный/красный/синий/жёлтый)")
+    p_reb.add_argument("file", type=str, help="Путь к исходному .docx файлу диссертации")
+    p_reb.add_argument("--sections", type=int, default=0,
+                       help="Сколько разделов обработать (0 = вся диссертация целиком)")
+    p_reb.add_argument("--ideas", type=int, default=2,
+                       help="Сколько новых зелёных идей добавить в каждый раздел (по умолчанию 2)")
+    p_reb.set_defaults(func=cmd_rebuild_docx)
 
     return parser
 
