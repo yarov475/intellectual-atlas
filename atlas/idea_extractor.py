@@ -104,8 +104,10 @@ def extract_ideas_from_unique_blocks(
           AND tb.char_count >= 220
     """
     if only_mine:
-        query += " AND (f.rel_path LIKE '%harvested\\mine\\%' OR f.source_container = 'originals')"
-    query += " ORDER BY tb.id LIMIT ?"
+        query += " AND (f.rel_path LIKE '%harvested\\mine\\%' OR f.source_container IN ('originals', 'media_archive'))"
+    query += " ORDER BY CASE WHEN f.source_container = 'media_archive' THEN 0 ELSE 1 END, tb.id LIMIT ?"
+
+
 
     blocks = conn.execute(query, (limit,)).fetchall()
     if not blocks:
