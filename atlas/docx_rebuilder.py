@@ -3,6 +3,7 @@ import json
 import re
 import sqlite3
 from pathlib import Path
+
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_COLOR_INDEX
 from docx.oxml.ns import qn
@@ -15,12 +16,13 @@ from atlas.search_engine import semantic_search
 
 OLLAMA_GENERATE_URL = "http://localhost:11434/api/generate"
 
-COLOR_GREEN = RGBColor(0x00, 0x80, 0x00)
-COLOR_RED = RGBColor(0xCC, 0x00, 0x00)
-COLOR_BLUE = RGBColor(0x00, 0x55, 0xCC)
+COLOR_GREEN = RGBColor(0x00, 0x80, 0x00)   # Новые идеи и дополнения
+COLOR_RED = RGBColor(0xCC, 0x00, 0x00)     # Кандидаты на удаление
+COLOR_BLUE = RGBColor(0x00, 0x55, 0xCC)    # Откуда перенести фрагмент
 
 
-def _apply_gost_formatting(doc: Document) -> None:
+def _apply_gost_page_and_style(doc: Document) -> None:
+    """Настраивает поля и стиль Normal по ГОСТ Р 7.0.11-2011 (Times New Roman 14, 1.5 инт., отступ 1.25 см)."""
     for section in doc.sections:
         section.top_margin = Cm(2.0)
         section.bottom_margin = Cm(2.0)
@@ -37,11 +39,22 @@ def _apply_gost_formatting(doc: Document) -> None:
     normal_style.paragraph_format.space_after = Pt(0)
 
 
-def _format_run_gost(run, role: str = "normal", bold: bool = False) -> None:
+def _format_run_preserving_footnotes(run, role: str = "normal", bold: bool = False) -> None:
+    """
+    Меняет шрифт и цвет только у текстовых фрагментов внутри run,
+    НЕ затрагивая XML-ссылки на подстрочные сноски (<w:footnoteReference>).
+    """
+    if run._element.findall(qn("w:footnoteReference")):
+        return
+    if not run.text:
+        return
+
     run.font.name = "Times New Roman"
     run.font.size = Pt(14)
-    run._element.rPr.rFonts.set(qn("w:eastAsia"), "Times New Roman")
+    if run._element.rPr is not None and run._element.rPr.rFonts is not None:
+        run._element.rPr.rFonts.set(qn("w:eastAsia"), "Times New Roman")
     run.bold = bold
+
     if role == "green_new":
         run.font.color.rgb = COLOR_GREEN
     elif role == "red_delete":
@@ -53,23 +66,33 @@ def _format_run_gost(run, role: str = "normal", bold: bool = False) -> None:
         run.font.highlight_color = WD_COLOR_INDEX.YELLOW
 
 
-def _style_existing_paragraph(p, role: str, note: str = "") -> None:
+def _paint_existing_paragraph_safe(p, role: str, note: str = "") -> None:
+    """Окрашивает существующий абзац диссертации, полностью сохраняя все его сноски и форматирование."""
     p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
     p.paragraph_format.line_spacing = 1.5
     p.paragraph_format.first_line_indent = Cm(1.25)
 
     for run in p.runs:
-        _format_run_gost(run, role=role, bold=bool(run.bold))
+        _format_run_preserving_footnotes(run, role=role, bold=bool(run.bold))
 
     if note:
-        first_r = p.runs[0]._element if p.runs else None
         note_run = p.add_run(f"[{note}] ")
-        _format_run_gost(note_run, role=role, bold=True)
-        if first_r is not None:
-            first_r.addprevious(note_run._element)
+        note_run.font.name = "Times New Roman"
+        note_run.font.size = Pt(14)
+        note_run.bold = True
+        if role == "red_delete":
+            note_run.font.color.rgb = COLOR_RED
+        elif role == "blue_move_from":
+            note_run.font.color.rgb = COLOR_BLUE
+        elif role == "green_new":
+            note_run.font.color.rgb = COLOR_GREEN
+        if p.runs:
+            first_el = p.runs[0]._element
+            first_el.addprevious(note_run._element)
 
 
 def _insert_gost_paragraph_before(anchor_p, text: str, role: str = "normal", note: str = ""):
+    """Вставляет новый абзац по ГОСТ (TNR 14, отступ 1.25 см, 1.5 инт.) перед опорным абзацем."""
     new_p = anchor_p.insert_paragraph_before()
     new_p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
     new_p.paragraph_format.line_spacing = 1.5
@@ -79,26 +102,22 @@ def _insert_gost_paragraph_before(anchor_p, text: str, role: str = "normal", not
 
     if note:
         r_note = new_p.add_run(f"[{note}] ")
-        _format_run_gost(r_note, role=role, bold=True)
+        _format_run_preserving_footnotes(r_note, role=role, bold=True)
 
     r_txt = new_p.add_run(text)
-    _format_run_gost(r_txt, role=role, bold=False)
+    _format_run_preserving_footnotes(r_txt, role=role, bold=False)
     return new_p
 
 
-def _evaluate_section_paragraphs(section_title: str, paragraphs_text: list[str]) -> dict:
-    numbered = "\n".join(f"[{i}] {txt[:550]}" for i, txt in enumerate(paragraphs_text))
-    prompt = f"""Ты — строгий научный редактор, помогающий переработать кандидатскую диссертацию в монографию.
-Проанализируй абзацы раздела «{section_title}» и верни СТРОГО валидный JSON:
-1. "delete_indices": номера абзацев, содержащих диссертационные клише ("актуальность темы", "новизна состоит в", "объект и предмет"), пустую "воду" или повторы, которые стоит удалить при превращении в монографию.
-2. "moves": список объектов {{"index": номер_абзаца, "target_section": "куда перенести (например: Введение или Глава 2)", "reason": "краткая причина"}} — только если абзац явно нарушает логику текущего параграфа.
+def _pass1_detect_deletions(window_idx: int, total_windows: int, paras_text: list[str]) -> list[int]:
+    """Проход 1: поиск диссертационных клише, повторов и «воды» для красного зачёркивания."""
+    numbered = "\n".join(f"[{i}] {t[:500]}" for i, t in enumerate(paras_text))
+    prompt = f"""Ты — строгий научный редактор монографии. Просматриваешь фрагмент книги (окно {window_idx} из {total_windows}).
+Найди 1–3 абзаца (если они есть), которые содержат чисто диссертационные штампы ("актуальность обусловлена", "объект и предмет", "теоретическая значимость"), канцелярит или прямые повторы мысли, которые лучше сократить при издании монографии.
+Верни СТРОГО валидный JSON: {{"delete_indices": [0, 4]}}
 
 Абзацы:
-{numbered}
-
-Формат JSON:
-{{"delete_indices": [], "moves": []}}"""
-
+{numbered}"""
     resp = requests.post(
         OLLAMA_GENERATE_URL,
         json={
@@ -108,10 +127,37 @@ def _evaluate_section_paragraphs(section_title: str, paragraphs_text: list[str])
             "stream": False,
             "options": {"temperature": 0.1, "num_ctx": 6144},
         },
-        timeout=150,
+        timeout=120,
     )
     resp.raise_for_status()
-    return json.loads(resp.json().get("response", "{}"))
+    data = json.loads(resp.json().get("response", "{}"))
+    return [int(x) for x in (data.get("delete_indices") or []) if isinstance(x, int)]
+
+
+def _pass2_detect_moves(window_idx: int, total_windows: int, paras_text: list[str]) -> list[dict]:
+    """Проход 2: поиск абзацев, нарушающих логическую последовательность изложения."""
+    numbered = "\n".join(f"[{i}] {t[:500]}" for i, t in enumerate(paras_text))
+    prompt = f"""Ты — редактор-логик. Проверь последовательность изложения в окне {window_idx} из {total_windows}.
+Если какой-то абзац явно выбивается из темы соседних абзацев и его логичнее переставить ближе к началу (Введение/Глава 1), в середину (Глава 2) или ближе к концу (Глава 3/Заключение), укажи его.
+Верни СТРОГО валидный JSON: {{"moves": [{{"index": 2, "target_zone": "early|middle|late", "reason": "краткая причина"}}]}}
+Если всё логично, верни {{"moves": []}}.
+
+Абзацы:
+{numbered}"""
+    resp = requests.post(
+        OLLAMA_GENERATE_URL,
+        json={
+            "model": LLM_MODEL,
+            "prompt": prompt,
+            "format": "json",
+            "stream": False,
+            "options": {"temperature": 0.1, "num_ctx": 6144},
+        },
+        timeout=120,
+    )
+    resp.raise_for_status()
+    data = json.loads(resp.json().get("response", "{}"))
+    return [m for m in (data.get("moves") or []) if isinstance(m, dict) and "index" in m]
 
 
 def rebuild_dissertation_docx(
@@ -119,143 +165,172 @@ def rebuild_dissertation_docx(
     source_docx: Path,
     max_sections: int = 0,
     ideas_per_section: int = 2,
+    target_growth_pct: int = 15,
 ) -> Path:
+    """
+    Многопроходная итеративная пересборка .docx диссертации с 100% сохранением подстрочных сносок
+    и сквозной проработкой от первого абзаца Введения до последнего абзаца Заключения.
+    """
     doc = Document(str(source_docx))
-    _apply_gost_formatting(doc)
+    _apply_gost_page_and_style(doc)
 
+    # 1. Вставляем памятку цветовой разметки в самое начало документа
     if doc.paragraphs:
         first_p = doc.paragraphs[0]
-        _insert_gost_paragraph_before(first_p, "ПАМЯТКА ЦВЕТОВОЙ РАЗМЕТКИ МОНОГРАФИИ (ГОСТ: Times New Roman 14, 1.5 инт., сноски сохранены):", role="normal", note="ЛЕГЕНДА")
+        _insert_gost_paragraph_before(first_p, "ПАМЯТКА ЦВЕТОВОЙ РАЗМЕТКИ МОНОГРАФИИ (ГОСТ Р 7.0.11-2011: TNR 14, 1.5 инт., все сноски сохранены):", role="normal", note="ЛЕГЕНДА")
         _insert_gost_paragraph_before(first_p, "Зелёный шрифт — новые идеи и фрагменты из статей, докладов и расшифровок эфиров.", role="green_new", note="НОВАЯ ИДЕЯ")
         _insert_gost_paragraph_before(first_p, "Красный зачёркнутый шрифт — диссертационные клише и «вода», рекомендуемые к удалению.", role="red_delete", note="УДАЛИТЬ")
-        _insert_gost_paragraph_before(first_p, "Синий шрифт — исходное место абзаца, который логичнее переставить в другой раздел.", role="blue_move_from", note="ПЕРЕНЕСТИ ОТСЮДА")
-        _insert_gost_paragraph_before(first_p, "Жёлтый маркер — перенесённый фрагмент на его новом рекомендуемом месте.", role="yellow_move_to", note="ПЕРЕНЕСЕНО СЮДА")
+        _insert_gost_paragraph_before(first_p, "Синий шрифт — исходное место абзаца, который переставлен в другой раздел.", role="blue_move_from", note="ПЕРЕНЕСТИ ОТСЮДА")
+        _insert_gost_paragraph_before(first_p, "Жёлтый маркер — перенесённый фрагмент на его новом логическом месте.", role="yellow_move_to", note="ПЕРЕНЕСЕНО СЮДА")
         br_p = first_p.insert_paragraph_before()
         br_p.add_run().add_break()
 
-    sections: list[tuple[str, list]] = []
-    cur_title = ""
-    cur_p_objs: list = []
-
+    # 2. Отбираем все содержательные абзацы книги (от Введения до списка литературы)
+    body_paras: list = []
+    started_body = False
     for p in doc.paragraphs[6:]:
         txt = p.text.strip()
         if not txt:
             continue
-        style_name = (p.style.name or "").lower()
-        if "toc" in style_name or re.search(r"\.\s*\d+\s*$", txt):
-            continue
+        # Пропускаем автооглавление и титульные страницы до слова "Введение"
+        if not started_body:
+            if re.match(r"^введение\b", txt, re.I) and not re.search(r"\.\s*\d+\s*$", txt):
+                started_body = True
+            else:
+                continue
 
-        is_heading = (
-            "heading" in style_name
-            or "заголовок" in style_name
-            or re.match(r"^(введение|заключение|глава\s+\d+|§\s*\d+|\d+\.\d+\.?)\b", txt, re.I)
-        )
-        if is_heading and len(txt) < 180:
-            if cur_title and cur_p_objs:
-                sections.append((cur_title, cur_p_objs))
-            cur_title = txt
-            cur_p_objs = []
-        else:
-            for r in p.runs:
-                _format_run_gost(r, role="normal", bold=bool(r.bold))
-            p.paragraph_format.line_spacing = 1.5
-            p.paragraph_format.first_line_indent = Cm(1.25)
-            if cur_title:
-                cur_p_objs.append(p)
+        # Останавливаемся перед финальным списком литературы, чтобы не ломать ГОСТ-библиографию
+        if re.match(r"^(список\s+(использованной\s+)?литературы|библиографический\s+список)\b", txt, re.I) and len(txt) < 80:
+            break
 
-    if cur_title and cur_p_objs:
-        sections.append((cur_title, cur_p_objs))
+        # Приводим шрифт к TNR 14, не трогая теги сносок
+        for r in p.runs:
+            _format_run_preserving_footnotes(r, role="normal", bold=bool(r.bold))
+        p.paragraph_format.line_spacing = 1.5
+        p.paragraph_format.first_line_indent = Cm(1.25)
 
-    limit_sec = len(sections) if max_sections <= 0 else min(len(sections), max_sections)
-    print(f"[INFO] Найдено содержательных разделов: {len(sections)}. Будет обработано: {limit_sec} (с начала до конца).")
+        # В работу редактора берём полноценные абзацы (длиннее 120 символов)
+        if len(txt) >= 120:
+            body_paras.append(p)
 
-    pending_relocations: dict[str, list[tuple[str, str]]] = {}
-    used_idea_titles: set[str] = set()
+    # Разбиваем весь корпус книги на равномерные смысловые окна по 18 абзацев
+    WINDOW_SIZE = 18
+    windows = [body_paras[i: i + WINDOW_SIZE] for i in range(0, len(body_paras), WINDOW_SIZE)]
+    limit_win = len(windows) if max_sections <= 0 else min(len(windows), max_sections)
 
-    for sec_idx in range(limit_sec):
-        sec_title, p_objs = sections[sec_idx]
-        if len(p_objs) < 2:
-            continue
+    total_orig_chars = sum(len(p.text) for p in body_paras)
+    target_new_chars = int(total_orig_chars * (target_growth_pct / 100.0))
 
-        print(f"  -> [{sec_idx + 1}/{limit_sec}] Раздел: {sec_title[:70]} ({len(p_objs)} абз.)")
+    print(f"[INFO] Содержательных абзацев от Введения до Заключения: {len(body_paras)} (окон: {len(windows)}).")
+    print(f"[INFO] Будет обработано окон: {limit_win}. Целевой прирост новых идей: ~{target_growth_pct}% ({target_new_chars} симв.).")
 
-        first_body_p = p_objs[0]
-        for key_sec, moved_list in list(pending_relocations.items()):
-            if key_sec.lower() in sec_title.lower() or sec_title.lower() in key_sec.lower():
-                for from_sec, moved_txt in moved_list:
-                    _insert_gost_paragraph_before(
-                        first_body_p,
-                        moved_txt,
-                        role="yellow_move_to",
-                        note=f"ПЕРЕНЕСЕНО СЮДА из «{from_sec}»",
-                    )
-                del pending_relocations[key_sec]
+    # === ПРОХОД 1: Поиск фрагментов на удаление по всей длине книги ===
+    print("\n--- ПРОХОД 1/3: Аудит избыточных фрагментов и клише (Красный) ---")
+    deleted_count = 0
+    deleted_objs: set = set()
+    for w_idx in range(limit_win):
+        win = windows[w_idx]
+        texts = [p.text.strip() for p in win]
+        try:
+            del_indices = _pass1_detect_deletions(w_idx + 1, limit_win, texts)
+        except Exception:
+            del_indices = []
+        for idx in del_indices:
+            if 0 <= idx < len(win):
+                _paint_existing_paragraph_safe(win[idx], role="red_delete", note="КАНДИДАТ НА УДАЛЕНИЕ")
+                deleted_objs.add(win[idx])
+                deleted_count += 1
+        print(f"  Окно {w_idx + 1}/{limit_win}: отмечено к удалению {len(del_indices)} абз.")
 
-        BATCH_SIZE = 25
-        for start_i in range(0, len(p_objs), BATCH_SIZE):
-            batch_objs = p_objs[start_i : start_i + BATCH_SIZE]
-            batch_texts = [obj.text.strip() for obj in batch_objs]
-            try:
-                verdict = _evaluate_section_paragraphs(sec_title, batch_texts)
-            except Exception:
-                verdict = {"delete_indices": [], "moves": []}
+    # === ПРОХОД 2: Поиск логических перестановок между началом, серединой и концом ===
+    print("\n--- ПРОХОД 2/3: Оптимизация композиции и перестановки (Синий -> Жёлтый) ---")
+    moved_count = 0
+    zone_anchors = {
+        "early": next(iter(windows[min(1, limit_win - 1)])) if limit_win > 0 else None,
+        "middle": next(iter(windows[limit_win // 2])) if limit_win > 0 else None,
+        "late": next(iter(windows[max(0, limit_win - 2)])) if limit_win > 0 else None,
+    }
 
-            del_set = set(verdict.get("delete_indices") or [])
-            move_map = {m["index"]: m for m in (verdict.get("moves") or []) if isinstance(m, dict) and "index" in m}
-
-            for local_i, p_obj in enumerate(batch_objs):
-                if local_i in del_set:
-                    _style_existing_paragraph(p_obj, role="red_delete", note="КАНДИДАТ НА УДАЛЕНИЕ")
-                elif local_i in move_map:
-                    target_sec = str(move_map[local_i].get("target_section") or "Другой раздел")
-                    reason = str(move_map[local_i].get("reason") or "")
-                    _style_existing_paragraph(
-                        p_obj,
+    zone_names = {"early": "Глава 1 (начало)", "middle": "Глава 2 (середина)", "late": "Глава 3 / Заключение"}
+    for w_idx in range(limit_win):
+        win = windows[w_idx]
+        texts = [p.text.strip() for p in win]
+        try:
+            moves = _pass2_detect_moves(w_idx + 1, limit_win, texts)
+        except Exception:
+            moves = []
+        for m in moves:
+            idx = m.get("index")
+            t_zone = str(m.get("target_zone") or "")
+            reason = str(m.get("reason") or "")
+            if isinstance(idx, int) and 0 <= idx < len(win) and win[idx] not in deleted_objs and t_zone in zone_anchors:
+                anchor_p = zone_anchors[t_zone]
+                if anchor_p is not None and anchor_p is not win[idx]:
+                    _paint_existing_paragraph_safe(
+                        win[idx],
                         role="blue_move_from",
-                        note=f"ПЕРЕНЕСТИ В «{target_sec}» ({reason})",
+                        note=f"ПЕРЕНЕСТИ В «{zone_names[t_zone]}» ({reason})",
                     )
-                    pending_relocations.setdefault(target_sec, []).append((sec_title, p_obj.text.strip()))
+                    _insert_gost_paragraph_before(
+                        anchor_p,
+                        win[idx].text.strip(),
+                        role="yellow_move_to",
+                        note=f"ПЕРЕНЕСЕНО СЮДА из окна №{w_idx + 1} ({reason})",
+                    )
+                    moved_count += 1
+        if moves:
+            print(f"  Окно {w_idx + 1}/{limit_win}: предложено перестановок — {len(moves)}")
 
-        if ideas_per_section > 0:
-            anchor_end = p_objs[-1]
-            hits = semantic_search(conn, query=sec_title, top_k=ideas_per_section + 4, only_outside_baseline=True)
-            added = 0
+    # === ПРОХОД 3: Итеративное сквозное насыщение новыми идеями до целевого порога ===
+    print("\n--- ПРОХОД 3/3: Сквозное насыщение новыми идеями от начала до конца (Зелёный) ---")
+    used_keys: set[str] = set()
+    added_ideas_count = 0
+    added_chars_total = 0
+    # Делаем до 2 итераций по всем окнам, пока не достигнем целевого прироста текста или квоты идей
+    max_rounds = 2
+    for rnd in range(1, max_rounds + 1):
+        if added_chars_total >= target_new_chars:
+            break
+        print(f"  Итерация насыщения #{rnd} (накоплено {added_chars_total}/{target_new_chars} симв.)...")
+        for w_idx in range(limit_win):
+            if added_chars_total >= target_new_chars:
+                break
+            win = windows[w_idx]
+            # Формируем смысловой запрос по середине текущего окна (чтобы попасть точно в тему параграфа)
+            sample_query = " ".join(p.text.strip()[:250] for p in win[len(win)//3: len(win)//3 + 3])
+            hits = semantic_search(conn, query=sample_query, top_k=ideas_per_section + 5, only_outside_baseline=True)
+            inserted_in_win = 0
+            anchor_p = win[-1]
             for h in hits:
-                title_key = h["idea_title"] or h["content"][:60]
-                if title_key in used_idea_titles:
+                if h["score"] < 0.64:
                     continue
-                used_idea_titles.add(title_key)
-                new_block = (
+                key = h["idea_title"] or h["content"][:70]
+                if key in used_keys:
+                    continue
+                used_keys.add(key)
+                text_to_insert = (
                     f"{h['idea_title']}: {h['idea_thesis']} — {h['content']}"
                     if h["idea_title"]
                     else h["content"]
                 )
                 _insert_gost_paragraph_before(
-                    anchor_end,
-                    new_block,
+                    anchor_p,
+                    text_to_insert,
                     role="green_new",
-                    note=f"НОВАЯ ИДЕЯ ({h['file_name']}, {h['locator']})",
+                    note=f"НОВАЯ ИДЕЯ [Окно {w_idx + 1}/{limit_win}] ({h['file_name']}, {h['locator']})",
                 )
-                added += 1
-                if added >= ideas_per_section:
+                added_ideas_count += 1
+                added_chars_total += len(text_to_insert)
+                inserted_in_win += 1
+                if inserted_in_win >= ideas_per_section:
                     break
 
-    if pending_relocations:
-        doc.add_heading("Буфер перенесённых фрагментов (проверить точное место вставки)", level=2)
-        for target_sec, moved_list in pending_relocations.items():
-            for from_sec, moved_txt in moved_list:
-                p_buf = doc.add_paragraph()
-                p_buf.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-                p_buf.paragraph_format.line_spacing = 1.5
-                p_buf.paragraph_format.first_line_indent = Cm(1.25)
-                r1 = p_buf.add_run(f"[ПЕРЕНЕСТИ В «{target_sec}» из «{from_sec}»] ")
-                _format_run_gost(r1, role="yellow_move_to", bold=True)
-                r2 = p_buf.add_run(moved_txt)
-                _format_run_gost(r2, role="yellow_move_to", bold=False)
-
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M")
-    out_path = BASE_DIR / "exports" / f"{source_docx.stem}_REBUILT_GOST_COLORED{ts}.docx"
+    out_path = BASE_DIR / "exports" / f"{source_docx.stem}_ITERATIVE_GOST_REBUILT{ts}.docx"
     doc.save(str(out_path))
-    log_audit(conn, "DOCX_REBUILT_GOST", str(out_path.relative_to(BASE_DIR)), f"Разделов: {limit_sec}")
+
+    summary = f"Окон: {limit_win}, удалено: {deleted_count}, переставлено: {moved_count}, новых идей: {added_ideas_count} (+{added_chars_total} симв.)"
+    print(f"\n[OK] Многопроходная пересборка завершена: {summary}")
+    log_audit(conn, "DOCX_ITERATIVE_REBUILD", str(out_path.relative_to(BASE_DIR)), summary)
     conn.commit()
     return out_path

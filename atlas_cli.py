@@ -2,6 +2,7 @@ import argparse
 from pathlib import Path
 from atlas.monograph_assembler import assemble_article_draft
 from atlas.docx_rebuilder import rebuild_dissertation_docx
+from atlas.topic_clusterer import cluster_ideas_into_articles
 
 
 
@@ -26,6 +27,14 @@ from atlas.vectorizer import analyze_block_similarities
 import harvest_texts
 import run_obsidian_export
 import scaner
+def cmd_cluster_topics(args: argparse.Namespace) -> None:
+    with get_connection() as conn:
+        index_md = cluster_ideas_into_articles(
+            conn,
+            num_articles=args.articles,
+            outside_phd_only=not args.include_phd,
+        )
+    print(f"[OK] Портфель будущих статей собран в Obsidian: {index_md}")
 
 def cmd_rebuild_docx(args: argparse.Namespace) -> None:
     target = Path(args.file)
@@ -285,6 +294,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_reb.add_argument("--ideas", type=int, default=2,
                        help="Сколько новых зелёных идей добавить в каждый раздел (по умолчанию 2)")
     p_reb.set_defaults(func=cmd_rebuild_docx)
+
+    p_cls = sub.add_parser("cluster-topics", help="Раскидать все идеи по тематическим группам (заготовкам отдельных статей)")
+    p_cls.add_argument("--articles", type=int, default=10, help="На сколько тематических статей разбить архив (по умолчанию 10)")
+    p_cls.add_argument("--include-phd", action="store_true", help="Включить также идеи из защищённой диссертации")
+    p_cls.set_defaults(func=cmd_cluster_topics)
+
 
     return parser
 
