@@ -8,6 +8,8 @@ from atlas.baseline_diff import (
     export_baseline_diff_reports,
     set_baseline_document,
 )
+from atlas.book_vlm_ocr import process_scanned_books_inbox
+from atlas.citation_advisor import suggest_citations_for_draft
 from atlas.citation_scanner import scan_all_citations, write_citations_report
 from atlas.db import get_connection
 from atlas.idea_extractor import extract_ideas_from_unique_blocks
@@ -24,24 +26,26 @@ import scaner
 
 def cmd_status(_args: argparse.Namespace) -> None:
     with get_connection() as conn:
-        total_files = conn.execute("SELECT COUNT(*) FROM files").fetchone()
-        mine_files = conn.execute("SELECT COUNT(*) FROM files WHERE rel_path LIKE '%harvested\\mine\\%'").fetchone()
-        media_files = conn.execute("SELECT COUNT(*) FROM files WHERE source_container = 'media_archive'").fetchone()
+        total_files = conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+        mine_files = conn.execute("SELECT COUNT(*) FROM files WHERE rel_path LIKE '%harvested\\mine\\%'").fetchone()[0]
+        media_files = conn.execute("SELECT COUNT(*) FROM files WHERE source_container = 'media_archive'").fetchone()[0]
+        scan_files = conn.execute("SELECT COUNT(*) FROM files WHERE source_container = 'book_scans'").fetchone()[0]
         baseline_row = conn.execute("SELECT file_name FROM files WHERE is_baseline = 1 LIMIT 1").fetchone()
-        total_blocks = conn.execute("SELECT COUNT(*) FROM text_blocks").fetchone()
-        unique_blocks = conn.execute("SELECT COUNT(*) FROM text_blocks WHERE status = 'unique'").fetchone()
-        ideas_cnt = conn.execute("SELECT COUNT(*) FROM extracted_ideas").fetchone()
-        cit_cnt = conn.execute("SELECT COUNT(*) FROM citations WHERE citation_type = 'footnote'").fetchone()
-        gost_cnt = conn.execute("SELECT COUNT(*) FROM citations WHERE full_gost_ref != ''").fetchone()
+        total_blocks = conn.execute("SELECT COUNT(*) FROM text_blocks").fetchone()[0]
+        unique_blocks = conn.execute("SELECT COUNT(*) FROM text_blocks WHERE status = 'unique'").fetchone()[0]
+        ideas_cnt = conn.execute("SELECT COUNT(*) FROM extracted_ideas").fetchone()[0]
+        cit_cnt = conn.execute("SELECT COUNT(*) FROM citations").fetchone()[0]
+        gost_cnt = conn.execute("SELECT COUNT(*) FROM citations WHERE full_gost_ref != ''").fetchone()[0]
 
     print("\n=== INTELLECTUAL ATLAS 1.0 — СВОДКА СИСТЕМЫ ===")
     print(f"Всего файлов в базе:          {total_files}")
     print(f"Ваших документов (mine):      {mine_files}")
     print(f"Медиазаписей расшифровано:    {media_files}")
+    print(f"Сканов страниц книг (VLM):    {scan_files}")
     print(f"Эталонная монография:         {baseline_row['file_name'] if baseline_row else 'не задана'}")
     print(f"Текстовых блоков всего:       {total_blocks} (уникальных: {unique_blocks})")
     print(f"Извлечено авторских идей:     {ideas_cnt}")
-    print(f"Подстрочных сносок в базе:    {cit_cnt} (связано с ГОСТ: {gost_cnt})")
+    print(f"Цитат и сносок в базе:        {cit_cnt} (связано с ГОСТ: {gost_cnt})")
     print("===============================================\n")
 
 
@@ -63,7 +67,7 @@ def cmd_search(args: argparse.Namespace) -> None:
 
     print(f"\nРезультаты смыслового поиска по запросу: «{args.query}»\n" + "-" * 70)
     for i, h in enumerate(hits, 1):
-        tag = "[ЭТАЛОН PhD]" if h["is_baseline"] else "[АРХИВ / СТАТЬЯ / ЭФИР]"
+        tag = "[ЭТАЛОН PhD]" if h["is_baseline"] else "[АРХИВ / СТАТЬЯ / КНИГА]"
         print(f"{i}. {tag} Сходство: {h['score']} | {h['file_name']}")
         print(f"   Место: {h['section_title']} ({h['locator']})")
         if h["idea_title"]:
@@ -150,6 +154,28 @@ def cmd_media(args: argparse.Namespace) -> None:
     print(f"[OK] Медиаархив обновлён (новых расшифровок: {cnt})")
 
 
+def cmd_ocr_books(_args: argparse.Namespace) -> None:
+    with get_connection() as conn:
+        stats = process_scanned_books_inbox(conn)
+        if stats["pages"] > 0:
+            cnt_idx = rebuild_packed_index(conn)
+            print(f"[OK] Быстрый поисковый индекс обновлён: {cnt_idx} блоков.")
+    print(f"[OK] Обработка книжных сканов завершена: {stats}")
+
+
+def cmd_cite_suggest(args: argparse.Namespace) -> None:
+    with get_connection() as conn:
+        suggestions = suggest_citations_for_draft(conn, draft_text=args.text, top_k=args.top)
+    if not suggestions:
+        print("Подходящих цитат пока не найдено.")
+        return
+    print("\nРекомендованные цитаты под ваш тезис:\n" + "-" * 70)
+    for i, s in enumerate(suggestions, 1):
+        print(f"{i}. [{s['source_kind']}] Сходство: {s['score']} | {s['locator']}")
+        print(f"   Цитата: «{s['quote_text']}»")
+        print(f"   ГОСТ:   {s['gost']}\n")
+
+
 def cmd_backup(args: argparse.Namespace) -> None:
     dest = Path(args.dest) if args.dest else None
     bkp = create_atlas_backup(backup_dir=dest, include_originals=args.with_originals)
@@ -186,30 +212,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_ideas = sub.add_parser("ideas", help="Извлечь новые идеи из уникальных блоков и обновить граф Obsidian")
     p_ideas.add_argument("--limit", type=int, default=100, help="Сколько блоков обработать за раз")
     p_ideas.set_defaults(func=cmd_ideas)
-
     p_cond = sub.add_parser("condense", help="Убрать 'воду' из главы .docx с проверкой сохранения терминов")
     p_cond.add_argument("file", type=str, help="Путь к файлу .docx")
     p_cond.add_argument("--limit", type=int, default=25, help="Количество абзацев")
     p_cond.set_defaults(func=cmd_condense)
-
     p_diff = sub.add_parser("diff", help="Найти фрагменты, не вошедшие в эталонную монографию")
     p_diff.add_argument("--baseline", type=str, default="phd_yarochkin", help="Имя эталонного файла")
     p_diff.add_argument("--threshold", type=float, default=0.72, help="Порог сходства")
     p_diff.set_defaults(func=cmd_diff)
-
     p_aud = sub.add_parser("audit", help="Аудит авторства в папке mine по списку CV")
     p_aud.add_argument("--apply", action="store_true", help="Применить пометки BOOK из CSV")
     p_aud.set_defaults(func=cmd_audit)
-
     p_med = sub.add_parser("media", help="Скачать эфиры и расшифровать аудио/видео на GPU")
     p_med.add_argument("--download", action="store_true", help="Скачать ссылки из inbox/media_links.txt")
     p_med.add_argument("--url", type=str, default="", help="Одиночная ссылка на видео/подкаст")
     p_med.add_argument("--model", type=str, default="large-v3", help="Модель Whisper (по умолчанию large-v3)")
     p_med.set_defaults(func=cmd_media)
+    sub.add_parser("ocr-books",
+                   help="Распознать фото книжных страниц из storage/scans/inbox/ (зелёный/жёлтый маркер + ГОСТ)").set_defaults(
+        func=cmd_ocr_books)
+    p_csug = sub.add_parser("cite-suggest", help="Подобрать цитаты из книг и диссертации под ваш абзац")
+    p_csug.add_argument("text", type=str, help="Ваш тезис или черновой абзац")
+    p_csug.add_argument("--top", type=int, default=5, help="Сколько цитат предложить")
+    p_csug.set_defaults(func=cmd_cite_suggest)
     p_bkp = sub.add_parser("backup", help="Создать резервную копию базы, отчётов и Obsidian")
     p_bkp.add_argument("--dest", type=str, default="", help="Папка назначения для бэкапа")
     p_bkp.add_argument("--with-originals", action="store_true", help="Включить папку storage/originals")
     p_bkp.set_defaults(func=cmd_backup)
+
     return parser
 
 
