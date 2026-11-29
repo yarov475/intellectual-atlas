@@ -13,25 +13,30 @@ from atlas.db import log_audit
 BOOK_DIALOGUE_DIR = BASE_DIR / "exports" / "obsidian" / "Диалог_с_книгами"
 OLLAMA_GENERATE_URL = "http://localhost:11434/api/generate"
 
-
 def _extract_book_pages(book_path: Path) -> list[tuple[int, str]]:
-    """Извлекает текстовые блоки новой книги с точными номерами страниц."""
+    """Извлекает все смысловые фрагменты (по 700–1100 символов) с каждой страницы книги без потерь."""
     pages_blocks: list[tuple[int, str]] = []
     if book_path.suffix.lower() == ".pdf":
-        reader = PdfReader(str(book_path))
-        for page_num, page in enumerate(reader.pages, 1):
-            raw = page.extract_text() or ""
-            for para in raw.split("\n\n"):
-                clean = re.sub(r"\s+", " ", para).strip()
-                if 120 <= len(clean) <= 1800:
-                    pages_blocks.append((page_num, clean))
+        import fitz  # PyMuPDF читает PDF гораздо чище и быстрее pypdf
+        doc = fitz.open(str(book_path))
+        for page_num, page in enumerate(doc, 1):
+            raw = re.sub(r"\s+", " ", page.get_text("text") or "").strip()
+            if len(raw) < 120:
+                continue
+            # Режем страницу на перекрывающиеся смысловые окна по ~900 символов
+            step = 750
+            window = 950
+            for start in range(0, len(raw), step):
+                chunk = raw[start : start + window].strip()
+                if len(chunk) >= 150:
+                    pages_blocks.append((page_num, chunk))
     else:
         from docx import Document
         doc = Document(str(book_path))
         for idx, p in enumerate(doc.paragraphs, 1):
             clean = re.sub(r"\s+", " ", p.text).strip()
-            if 120 <= len(clean) <= 1800:
-                pages_blocks.append((max(1, idx // 4), clean))
+            if len(clean) >= 120:
+                pages_blocks.append((max(1, idx // 4), clean[:1200]))
     return pages_blocks
 
 
@@ -112,26 +117,44 @@ def interrogate_new_book(conn: sqlite3.Connection, book_path: Path, top_matches:
     print(f"[INFO] Индексация новой книги «{book_path.name}» ({len(pages_blocks)} фрагментов) против {len(idea_rows)} ваших идей...")
 
     candidates: list[tuple[float, int, str, sqlite3.Row]] = []
-    for p_num, p_txt in pages_blocks:
+    batch_size = 16
+    for i in range(0, len(pages_blocks), batch_size):
+        batch = pages_blocks[i : i + batch_size]
+        texts = [b for _, b in batch]
         resp = requests.post(
             OLLAMA_EMBED_URL,
-            json={"model": EMBED_MODEL, "input": p_txt[:1800]},
-            timeout=30,
+            json={"model": EMBED_MODEL, "input": texts},
+            timeout=90,
         )
         resp.raise_for_status()
-        vec = np.array(resp.json()["embeddings"], dtype=np.float32).reshape(-1)
-        norm = np.linalg.norm(vec)
-        if norm > 0:
-            vec = vec / norm
-        sims = idea_mat @ vec
-        best_i = int(np.argmax(sims))
-        best_sc = float(sims[best_i])
-        if best_sc >= 0.72:
-            candidates.append((best_sc, p_num, p_txt, idea_rows[best_i]))
+        arr = np.array(resp.json()["embeddings"], dtype=np.float32)
+        norms = np.linalg.norm(arr, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        arr = arr / norms
+
+        sims_mat = arr @ idea_mat.T
+        for row_idx, (p_num, p_txt) in enumerate(batch):
+            sims = sims_mat[row_idx]
+            best_i = int(np.argmax(sims))
+            best_sc = float(sims[best_i])
+            if best_sc >= 0.58:
+                candidates.append((best_sc, p_num, p_txt, idea_rows[best_i]))
 
     candidates.sort(key=lambda x: x, reverse=True)
-    top_cands = candidates[:top_matches]
-    print(f"[INFO] Отобрано {len(top_cands)} сильных пересечений. Запуск логического анализа (ЗА / ПРОТИВ)...")
+    # Оставляем не более 2 лучших цитат на одну страницу, чтобы не дублировать соседей
+    dedup_cands: list[tuple[float, int, str, sqlite3.Row]] = []
+    page_counts: dict[int, int] = {}
+    for item in candidates:
+        pg = item
+        if page_counts.get(pg, 0) < 2:
+            dedup_cands.append(item)
+            page_counts[pg] = page_counts.get(pg, 0) + 1
+        if len(dedup_cands) >= top_matches:
+            break
+
+    top_cands = dedup_cands
+    print(f"[INFO] Отобрано {len(top_cands)} сильных пересечений (порог >= 0.58). Запуск логического анализа (ЗА / ПРОТИВ)...")
+
 
     grouped: dict[str, list[dict]] = {"SUPPORTS": [], "REFUTES": [], "EXTENDS": []}
     for sc, p_num, p_txt, ir in top_cands:
