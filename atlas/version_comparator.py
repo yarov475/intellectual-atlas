@@ -1,4 +1,5 @@
 import datetime
+import difflib
 import re
 import sqlite3
 from pathlib import Path
@@ -7,14 +8,34 @@ import numpy as np
 from pypdf import PdfReader
 import requests
 
-from atlas.config import BASE_DIR, EMBED_MODEL, LLM_MODEL, OLLAMA_EMBED_URL
+from atlas.config import BASE_DIR, EMBEDDINGS_DIR, EMBED_MODEL, OLLAMA_EMBED_URL
 from atlas.db import log_audit
 
 EVOLUTION_DIR = BASE_DIR / "exports" / "obsidian" / "Эволюция_и_противоречия"
-OLLAMA_GENERATE_URL = "http://localhost:11434/api/generate"
 
 
-def _extract_paragraphs_generic(file_path: Path) -> list[str]:
+def _load_or_embed_paragraphs(conn: sqlite3.Connection, file_path: Path) -> tuple[list[str], np.ndarray]:
+    """
+    Если файл уже есть в базе archive.db — мгновенно загружает его готовые абзацы и векторы с диска (0.1 сек).
+    Если файл внешний и новый — извлекает абзацы и считает эмбеддинги батчами по 12 шт.
+    """
+    row = conn.execute("SELECT id FROM files WHERE file_name = ? LIMIT 1", (file_path.name,)).fetchone()
+    if row:
+        blocks = conn.execute(
+            "SELECT id, content FROM text_blocks WHERE file_id = ? ORDER BY block_index",
+            (row["id"],),
+        ).fetchall()
+        texts: list[str] = []
+        vecs: list[np.ndarray] = []
+        for b in blocks:
+            vf = EMBEDDINGS_DIR / f"block_{b['id']}.npy"
+            if vf.exists():
+                texts.append(b["content"])
+                vecs.append(np.load(vf))
+        if texts:
+            return texts, np.vstack(vecs)
+
+    # Извлечение для нового внешнего файла
     ext = file_path.suffix.lower()
     paras: list[str] = []
     if ext == ".docx":
@@ -37,64 +58,50 @@ def _extract_paragraphs_generic(file_path: Path) -> list[str]:
             t = re.sub(r"\s+", " ", chunk).strip()
             if len(t) >= 80:
                 paras.append(t)
-    return paras
 
-
-def _embed_batch_fast(texts: list[str], batch_size: int = 32) -> np.ndarray:
-    """Пакетная векторизация батчами по 32 абзаца (в 20–30 раз быстрее поштучных запросов)."""
     all_vecs: list[np.ndarray] = []
-    for i in range(0, len(texts), batch_size):
-        chunk = [t[:1600] for t in texts[i : i + batch_size]]
-        resp = requests.post(
-            OLLAMA_EMBED_URL,
-            json={"model": EMBED_MODEL, "input": chunk},
-            timeout=120,
-        )
+    for i in range(0, len(paras), 12):
+        chunk = [t[:1200] for t in paras[i : i + 12]]
+        resp = requests.post(OLLAMA_EMBED_URL, json={"model": EMBED_MODEL, "input": chunk}, timeout=60)
         resp.raise_for_status()
         arr = np.array(resp.json()["embeddings"], dtype=np.float32)
         norms = np.linalg.norm(arr, axis=1, keepdims=True)
         norms[norms == 0] = 1.0
         all_vecs.append(arr / norms)
-    return np.vstack(all_vecs)
+
+    return paras, np.vstack(all_vecs)
 
 
-def _describe_edit_with_llm(old_txt: str, new_txt: str) -> str:
-    prompt = f"""Ты — научный редактор. Сравни старую и новую редакцию одного абзаца и в 1 коротком предложении объясни, в чём суть смысловой правки.
-Старая редакция: «{old_txt[:450]}»
-Новая редакция: «{new_txt[:450]}»"""
-    resp = requests.post(
-        OLLAMA_GENERATE_URL,
-        json={"model": LLM_MODEL, "prompt": prompt, "stream": False, "options": {"temperature": 0.1}},
-        timeout=45,
-    )
-    resp.raise_for_status()
-    return str(resp.json().get("response", "")).strip()
+def _quick_diff_summary(old_txt: str, new_txt: str) -> str:
+    """Мгновенно (без LLM) выделяет ключевые добавленные/удалённые фразы между редакциями."""
+    old_words = old_txt.split()
+    new_words = new_txt.split()
+    sm = difflib.SequenceMatcher(None, old_words, new_words)
+    added_phrases: list[str] = []
+    for tag, _i1, _i2, j1, j2 in sm.get_opcodes():
+        if tag in ("insert", "replace") and (j2 - j1) >= 2:
+            added_phrases.append(" ".join(new_words[j1:j2]))
+    if added_phrases:
+        return "Внесены уточнения: «" + " ... ".join(added_phrases[:3])[:220] + "»"
+    return "Стилистическая правка порядка слов и формулировки."
 
 
-def compare_two_versions(
-    conn: sqlite3.Connection,
-    old_file: Path,
-    new_file: Path,
-    max_llm_explanations: int = 20,
-) -> Path:
-    """Быстро сравнивает две версии документа (v1 vs v2) батчами и формирует отчёт в Obsidian."""
+def compare_two_versions(conn: sqlite3.Connection, old_file: Path, new_file: Path) -> Path:
+    """Мгновенно сравнивает две версии документа (v1 vs v2) по готовым векторам и формирует отчёт."""
     EVOLUTION_DIR.mkdir(parents=True, exist_ok=True)
-    old_paras = _extract_paragraphs_generic(old_file)
-    new_paras = _extract_paragraphs_generic(new_file)
+    old_paras, old_mat = _load_or_embed_paragraphs(conn, old_file)
+    new_paras, new_mat = _load_or_embed_paragraphs(conn, new_file)
 
     if not old_paras or not new_paras:
         raise RuntimeError("Не удалось извлечь абзацы из одного из сравниваемых файлов.")
 
-    print(f"[INFO] Пакетная векторизация: {old_file.name} ({len(old_paras)} абз.) vs {new_file.name} ({len(new_paras)} абз.)...")
-    old_mat = _embed_batch_fast(old_paras)
-    new_mat = _embed_batch_fast(new_paras)
+    print(f"[INFO] Матричное сравнение: {old_file.name} ({len(old_paras)} абз.) vs {new_file.name} ({len(new_paras)} абз.)...")
     sim_matrix = new_mat @ old_mat.T
 
     added_blocks: list[tuple[int, str]] = []
     revised_blocks: list[tuple[int, float, str, str, str]] = []
     matched_old_indices: set[int] = set()
     unchanged_count = 0
-    llm_used = 0
 
     for n_idx, n_txt in enumerate(new_paras):
         row_sims = sim_matrix[n_idx]
@@ -106,14 +113,7 @@ def compare_two_versions(
             matched_old_indices.add(best_o)
         elif best_sim >= 0.72:
             matched_old_indices.add(best_o)
-            if llm_used < max_llm_explanations:
-                try:
-                    summary = _describe_edit_with_llm(old_paras[best_o], n_txt)
-                    llm_used += 1
-                except Exception:
-                    summary = "Смысловая переработка формулировки."
-            else:
-                summary = "Смысловая переработка формулировки."
+            summary = _quick_diff_summary(old_paras[best_o], n_txt)
             revised_blocks.append((n_idx + 1, round(best_sim, 3), old_paras[best_o], n_txt, summary))
         else:
             added_blocks.append((n_idx + 1, n_txt))
