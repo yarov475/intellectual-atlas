@@ -1,3 +1,22 @@
+import os
+import sys
+
+# Обработка профиля ДО импортов, которые зависят от ATLAS_PROFILE
+if "--profile" in sys.argv:
+    _p_idx = sys.argv.index("--profile")
+    if _p_idx + 1 < len(sys.argv):
+        os.environ["ATLAS_PROFILE"] = sys.argv[_p_idx + 1].strip()
+        del sys.argv[_p_idx : _p_idx + 2]
+
+# Поддержка формата --profile=value
+for i, arg in enumerate(sys.argv[:]):
+    if arg.startswith("--profile="):
+        value = arg.split("=", 1)[1].strip()
+        if value:
+            os.environ["ATLAS_PROFILE"] = value
+        del sys.argv[i]
+        break
+
 import argparse
 from pathlib import Path
 from atlas.monograph_assembler import assemble_article_draft
@@ -11,8 +30,8 @@ from atlas.workspace_manager import (
     list_workspaces,
     switch_workspace,
 )
-
-
+from atlas.config import ACTIVE_PROFILE, DATA_DIR, OBSIDIAN_DIR
+from atlas.docx_exporter import export_markdown_to_gost_docx
 
 from atlas.author_auditor import apply_audit_decisions, audit_mine_folder
 from atlas.backup_manager import create_atlas_backup
@@ -48,6 +67,9 @@ def cmd_workspace(args: argparse.Namespace) -> None:
                 mark = " [АКТИВНО]" if w["is_active"] else ""
                 print(f"- {w['name']}{mark} | Базовый файл: {w.get('file_name') or 'не задан'} | Режим: {w['default_scope']}")
         elif args.ws_action == "create":
+            if not args.name:
+                print("[ERR] Укажите название: workspace create <имя> [--base файл]")
+                raise SystemExit(1)
             base_p = Path(args.base) if args.base else None
             ws = create_or_update_workspace(conn, name=args.name, base_file=base_p, scope=args.scope)
             print(f"[OK] Рабочее пространство «{ws['name']}» создано и активировано (база: {ws.get('file_name') or 'нет'}, режим: {ws['default_scope']}).")
@@ -72,11 +94,12 @@ def cmd_compare_versions(args: argparse.Namespace) -> None:
 def cmd_ingest_book(args: argparse.Namespace) -> None:
     b_path = Path(args.book_file)
     if not b_path.exists():
-        print(f"[ERR] Файл книги не найден: {b_path}")
+        print(f"[ERR] Путь не найден: {b_path}")
         raise SystemExit(1)
     with get_connection() as conn:
-        out_md = interrogate_new_book(conn, b_path, top_matches=args.matches)
-    print(f"[OK] Диалог с книгой завершён! Аргументы ЗА и ПРОТИВ сохранены в: {out_md}")
+        outs = interrogate_new_book(conn, b_path, top_matches=args.matches)
+    print(f"[OK] Диалог с книгами завершён ({len(outs)} отчётов в Obsidian и exports/docx/).")
+
 
 def cmd_cluster_topics(args: argparse.Namespace) -> None:
     with get_connection() as conn:
@@ -86,6 +109,7 @@ def cmd_cluster_topics(args: argparse.Namespace) -> None:
             outside_phd_only=not args.include_phd,
         )
     print(f"[OK] Портфель будущих статей собран в Obsidian: {index_md}")
+
 
 def cmd_rebuild_docx(args: argparse.Namespace) -> None:
     target = Path(args.file)
@@ -101,10 +125,18 @@ def cmd_rebuild_docx(args: argparse.Namespace) -> None:
         )
     print(f"[OK] Пересобранный файл с 4-цветной разметкой сохранён: {out_docx}")
 
+
 def cmd_status(_args: argparse.Namespace) -> None:
+    # Кроссплатформенный шаблон для путей: поддерживаем и / и \
+    mine_pattern_win = "%harvested\\mine\\%"
+    mine_pattern_nix = "%harvested/mine/%"
+
     with get_connection() as conn:
         total_files = conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
-        mine_files = conn.execute("SELECT COUNT(*) FROM files WHERE rel_path LIKE '%harvested\\mine\\%'").fetchone()[0]
+        mine_files = conn.execute(
+            f"SELECT COUNT(*) FROM files WHERE rel_path LIKE ? OR rel_path LIKE ?",
+            (mine_pattern_win, mine_pattern_nix)
+        ).fetchone()[0]
         media_files = conn.execute("SELECT COUNT(*) FROM files WHERE source_container = 'media_archive'").fetchone()[0]
         scan_files = conn.execute("SELECT COUNT(*) FROM files WHERE source_container = 'book_scans'").fetchone()[0]
         baseline_row = conn.execute("SELECT file_name FROM files WHERE is_baseline = 1 LIMIT 1").fetchone()
@@ -123,6 +155,10 @@ def cmd_status(_args: argparse.Namespace) -> None:
     print(f"Текстовых блоков всего:       {total_blocks} (уникальных: {unique_blocks})")
     print(f"Извлечено авторских идей:     {ideas_cnt}")
     print(f"Цитат и сносок в базе:        {cit_cnt} (связано с ГОСТ: {gost_cnt})")
+
+    print("\n=== НАСТРОЙКИ ===")
+    print(f"Активный профиль:             {ACTIVE_PROFILE or 'ОСНОВНОЙ (корневая база)'}")
+    print(f"Каталог данных:               {DATA_DIR}")
     print("===============================================\n")
 
 
@@ -131,8 +167,10 @@ def cmd_search(args: argparse.Namespace) -> None:
         if args.reindex:
             cnt = rebuild_packed_index(conn)
             print(f"[OK] Поисковый индекс пересобран: {cnt} блоков.")
-        ws = get_active_workspace(conn)
+
+        ws = get_active_workspace(conn) or {}
         effective_scope = args.scope or ("fresh" if args.outside_phd else ws.get("default_scope", "all"))
+
         hits = semantic_search(
             conn,
             query=args.query,
@@ -141,7 +179,6 @@ def cmd_search(args: argparse.Namespace) -> None:
             scope=effective_scope,
             exclude_file_id=ws.get("base_file_id"),
         )
-
 
     if not hits:
         print("Ничего не найдено.")
@@ -187,7 +224,6 @@ def cmd_citations(args: argparse.Namespace) -> None:
     print(f"[OK] Цитаты и сноски обработаны: {stats} (привязано к блокам: {bf_cnt}) -> {report}")
 
 
-
 def cmd_ideas(args: argparse.Namespace) -> None:
     with get_connection() as conn:
         new_cnt = extract_ideas_from_unique_blocks(conn, limit=args.limit, only_mine=True)
@@ -212,7 +248,7 @@ def cmd_diff(args: argparse.Namespace) -> None:
             raise SystemExit(1)
         diff_data = compute_diff_against_baseline(conn, novelty_threshold=args.threshold)
         report_file, obs_dir = export_baseline_diff_reports(diff_data)
-    print(f"[OK] Сравнение с {base_row['file_name']} готово: {diff_data['novel_count']} фрагментов -> {obs_dir}")
+    print(f"[OK] Сравнение с {base_row['file_name']} готово: {diff_data['novel_count']} фрагментов -> {obs_dir} (отчёт: {report_file})")
 
 
 def cmd_audit(args: argparse.Namespace) -> None:
@@ -241,10 +277,14 @@ def cmd_media(args: argparse.Namespace) -> None:
 def cmd_ocr_books(_args: argparse.Namespace) -> None:
     with get_connection() as conn:
         stats = process_scanned_books_inbox(conn)
-        if stats["pages"] > 0:
+        # Проверка, что stats содержит ожидаемые ключи
+        pages_count = stats.get("pages", 0)
+        if pages_count > 0:
             cnt_idx = rebuild_packed_index(conn)
             print(f"[OK] Быстрый поисковый индекс обновлён: {cnt_idx} блоков.")
-    print(f"[OK] Обработка книжных сканов завершена: {stats}")
+            for md_f in (OBSIDIAN_DIR / "Выписки_из_книг").glob("*.md"):
+                export_markdown_to_gost_docx(md_f)
+    print(f"[OK] Обработка книжных сканов завершена (выписки продублированы в exports/docx/): {stats}")
 
 
 def cmd_cite_suggest(args: argparse.Namespace) -> None:
@@ -267,7 +307,6 @@ def cmd_backup(args: argparse.Namespace) -> None:
     print(f"[OK] Резервная копия создана: {bkp} ({size_mb:.1f} МБ)")
 
 
-
 def cmd_assemble(args: argparse.Namespace) -> None:
     with get_connection() as conn:
         out_md = assemble_article_draft(
@@ -276,7 +315,9 @@ def cmd_assemble(args: argparse.Namespace) -> None:
             top_blocks=args.blocks,
             outside_phd_only=args.outside_phd,
         )
-    print(f"[OK] Конструктор статьи/главы собран в Obsidian: {out_md}")
+    out_docx = export_markdown_to_gost_docx(out_md)
+    print(f"[OK] Конструктор статьи собран в Obsidian: {out_md}")
+    print(f"[OK] Дубликат по ГОСТ сохранён в Word:    {out_docx}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -285,6 +326,22 @@ def build_parser() -> argparse.ArgumentParser:
         description="INTELLECTUAL ATLAS 1.0 — Единый пульт управления научным архивом",
     )
 
+    def cmd_to_docx(args: argparse.Namespace) -> None:
+        target = Path(args.path)
+        if not target.exists():
+            print(f"[ERR] Файл или папка не найдены: {target}")
+            raise SystemExit(1)
+        # По умолчанию — только верхний уровень; --recursive для всей структуры
+        if target.is_dir():
+            md_files = list(target.rglob("*.md")) if args.recursive else list(target.glob("*.md"))
+        else:
+            md_files = [target]
+        if not md_files:
+            print("[ERR] Не найдено ни одного .md файла для экспорта.")
+            raise SystemExit(1)
+        for mf in md_files:
+            out_d = export_markdown_to_gost_docx(mf)
+            print(f"[OK] Экспортировано в ГОСТ .docx: {out_d}")
 
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -293,8 +350,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_search = sub.add_parser("search", help="Быстрый смысловой поиск по всем вашим текстам и идеям")
     p_search.add_argument("query", type=str, help="Поисковый запрос на естественном языке")
     p_search.add_argument("--top", type=int, default=6, help="Количество результатов (по умолчанию 6)")
-    p_search.add_argument("--outside-phd", action="store_true", help="Искать только вне эталонной монографии")
+    p_search.add_argument("--outside-phd", action="store_true",
+                          help="Искать только вне эталонной монографии (перекрывает --scope)")
     p_search.add_argument("--reindex", action="store_true", help="Принудительно пересобрать быстрый индекс")
+    p_search.add_argument("--scope", choices=["fresh", "with-phd", "all"], default="",
+                          help="Режим источников: fresh (вне статьи и PhD), with-phd (включая PhD), all")
     p_search.set_defaults(func=cmd_search)
 
     sub.add_parser("harvest", help="Собрать новые документы с дисков и архивов").set_defaults(func=cmd_harvest)
@@ -310,29 +370,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_ideas = sub.add_parser("ideas", help="Извлечь новые идеи из уникальных блоков и обновить граф Obsidian")
     p_ideas.add_argument("--limit", type=int, default=100, help="Сколько блоков обработать за раз")
     p_ideas.set_defaults(func=cmd_ideas)
+
     p_cond = sub.add_parser("condense", help="Убрать 'воду' из главы .docx с проверкой сохранения терминов")
     p_cond.add_argument("file", type=str, help="Путь к файлу .docx")
     p_cond.add_argument("--limit", type=int, default=25, help="Количество абзацев")
     p_cond.set_defaults(func=cmd_condense)
+
     p_diff = sub.add_parser("diff", help="Найти фрагменты, не вошедшие в эталонную монографию")
     p_diff.add_argument("--baseline", type=str, default="phd_yarochkin", help="Имя эталонного файла")
     p_diff.add_argument("--threshold", type=float, default=0.72, help="Порог сходства")
     p_diff.set_defaults(func=cmd_diff)
+
     p_aud = sub.add_parser("audit", help="Аудит авторства в папке mine по списку CV")
     p_aud.add_argument("--apply", action="store_true", help="Применить пометки BOOK из CSV")
     p_aud.set_defaults(func=cmd_audit)
+
     p_med = sub.add_parser("media", help="Скачать эфиры и расшифровать аудио/видео на GPU")
     p_med.add_argument("--download", action="store_true", help="Скачать ссылки из inbox/media_links.txt")
     p_med.add_argument("--url", type=str, default="", help="Одиночная ссылка на видео/подкаст")
     p_med.add_argument("--model", type=str, default="large-v3", help="Модель Whisper (по умолчанию large-v3)")
     p_med.set_defaults(func=cmd_media)
+
     sub.add_parser("ocr-books",
                    help="Распознать фото книжных страниц из storage/scans/inbox/ (зелёный/жёлтый маркер + ГОСТ)").set_defaults(
         func=cmd_ocr_books)
+
     p_csug = sub.add_parser("cite-suggest", help="Подобрать цитаты из книг и диссертации под ваш абзац")
     p_csug.add_argument("text", type=str, help="Ваш тезис или черновой абзац")
     p_csug.add_argument("--top", type=int, default=5, help="Сколько цитат предложить")
     p_csug.set_defaults(func=cmd_cite_suggest)
+
     p_bkp = sub.add_parser("backup", help="Создать резервную копию базы, отчётов и Obsidian")
     p_bkp.add_argument("--dest", type=str, default="", help="Папка назначения для бэкапа")
     p_bkp.add_argument("--with-originals", action="store_true", help="Включить папку storage/originals")
@@ -354,17 +421,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_reb.set_defaults(func=cmd_rebuild_docx)
 
     p_cls = sub.add_parser("cluster-topics", help="Раскидать все идеи по тематическим группам (заготовкам отдельных статей)")
-    p_cls.add_argument("--articles", type=int, default=10, help="На сколько тематических статей разбить архив (по умолчанию 10)")
+    p_cls.add_argument("--articles", type=int, default=10,
+                       help="На сколько тематических статей разбить архив (по умолчанию 10)")
     p_cls.add_argument("--include-phd", action="store_true", help="Включить также идеи из защищённой диссертации")
     p_cls.set_defaults(func=cmd_cluster_topics)
-
-    p_search.add_argument("--scope", choices=["fresh", "with-phd", "all"], default="", help="Режим источников: fresh (вне статьи и PhD), with-phd (включая PhD), all")
 
     p_ws = sub.add_parser("workspace", help="Управление рабочими пространствами (отдельные статьи и монография)")
     p_ws.add_argument("ws_action", choices=["list", "create", "use"], help="Действие: list, create или use")
     p_ws.add_argument("name", nargs="?", default="", help="Название рабочего пространства")
     p_ws.add_argument("--base", type=str, default="", help="Путь к базовому .docx/.pdf файлу статьи")
-    p_ws.add_argument("--scope", choices=["fresh", "with-phd", "all"], default="fresh", help="Режим подбора источников по умолчанию")
+    p_ws.add_argument("--scope", choices=["fresh", "with-phd", "all"], default="fresh",
+                      help="Режим подбора источников по умолчанию")
     p_ws.set_defaults(func=cmd_workspace)
 
     p_cmp = sub.add_parser("compare-versions", help="Сравнить две редакции документа (что добавлено, удалено, переписано)")
@@ -377,6 +444,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_bk.add_argument("--matches", type=int, default=35, help="Сколько лучших пересечений проанализировать (по умолчанию 35)")
     p_bk.set_defaults(func=cmd_ingest_book)
 
+    p_todocx = sub.add_parser("to-docx", help="Экспортировать заметку или папку Obsidian (.md) в ГОСТ Word (.docx)")
+    p_todocx.add_argument("path", type=str, help="Путь к .md файлу или папке (например, exports/obsidian/Выписки_из_книг)")
+    p_todocx.add_argument("--recursive", action="store_true",
+                          help="Обрабатывать подпапки рекурсивно (по умолчанию — только верхний уровень)")
+    p_todocx.set_defaults(func=cmd_to_docx)
 
     return parser
 
