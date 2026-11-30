@@ -1,19 +1,16 @@
-﻿# Окружение и IDE
-.venv/
-venv/
-.idea/
+﻿.venv/
 __pycache__/
-*.py[cod]
-
-# Конфиденциальные данные диссертации, база, кэш и бэкапы
-storage/
+*.pyc
 database/
-index/
+embeddings/
+storage/
 exports/
 reports/
 backups/
+profiles/
 inbox/
-logs/
 *.db
-*.sqlite
 *.npy
+*.pdf
+*.docx
+!sample_data/*.md

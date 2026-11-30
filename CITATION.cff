@@ -1,0 +1,21 @@
+﻿cff-version: 1.2.0
+message: "If you use this software or methodology, please cite it as below."
+type: software
+title: "INTELLECTUAL ATLAS 1.0: Local Epistemic Knowledge Base and RAG System for Humanities Research"
+version: 1.0.0
+date-released: 2026-12-01
+authors:
+  - family-names: "Yarochkin"
+    given-names: "Dmitry"
+    orcid: "https://orcid.org"
+    affiliation: "Saint Petersburg State University / Digital Philosophy Lab"
+keywords:
+  - "Digital Humanities"
+  - "Local LLM"
+  - "Retrieval-Augmented Generation"
+  - "Epistemology of AI"
+  - "AI Ethics"
+  - "Knowledge Management"
+  - "Provenance"
+  - "VLM"
+license: "MIT"
