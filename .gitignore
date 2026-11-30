@@ -1,0 +1,16 @@
+﻿.venv/
+__pycache__/
+*.pyc
+database/
+embeddings/
+storage/
+exports/
+reports/
+backups/
+profiles/
+inbox/
+*.db
+*.npy
+*.pdf
+*.docx
+!sample_data/*.md
