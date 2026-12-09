@@ -3,7 +3,7 @@
 **Локальная эпистемическая база знаний и исследовательская среда на базе LLM/RAG для гуманитарных наук**  
 *Local Epistemic Knowledge Base and LLM/RAG Research Environment for Humanities*
 
-**Автор / Author:** Ярычкин Дмитрий Андреевич, к.ф.н. / Dmitry Yarochkin, PhD ([ORCID: 0000-0002-6133-7681](https://orcid.org))  
+**Автор / Author:** Ярочкин Дмитрий Андреевич, к.ф.н. / Dmitry Yarochkin, PhD ([ORCID: 0000-0002-6133-7681](https://orcid.org))  
 **Лаборатория / Affiliation:** «Лаборатория цифровой философии» (Санкт-Петербург) / Digital Philosophy Lab, Saint Petersburg
 
 ---
