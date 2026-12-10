@@ -1,4 +1,4 @@
-﻿{
+{
   "title": "INTELLECTUAL ATLAS 1.0: Local Knowledge Base and LLM/RAG Research Environment for Humanities",
   "upload_type": "software",
   "description": "Local personal research system for cataloging, semantic deduplication, provenance tracking, marginalia OCR, and reconstructing the intellectual history of multi-year scholarly archives using local Large Language Models (LLM) and vector embeddings without cloud data leakage.",
