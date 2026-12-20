@@ -14,3 +14,9 @@ inbox/
 *.pdf
 *.docx
 !sample_data/*.md
+
+tessdata/
+storage/scans/raw/
+storage/zotero/
+
+.idea/

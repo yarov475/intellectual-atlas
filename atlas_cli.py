@@ -56,6 +56,9 @@ import run_obsidian_export
 import scaner
 from atlas.footnote_linker import backfill_docx_footnotes_to_blocks
 from atlas.text_extractor import extract_all_documents
+from atlas.prepare_scans import ScanPrepConfig, prepare_scan_pdf, prepare_scans_folder
+
+
 
 
 def cmd_workspace(args: argparse.Namespace) -> None:
@@ -286,6 +289,33 @@ def cmd_ocr_books(_args: argparse.Namespace) -> None:
                 export_markdown_to_gost_docx(md_f)
     print(f"[OK] Обработка книжных сканов завершена (выписки продублированы в exports/docx/): {stats}")
 
+def cmd_prepare_scans(args: argparse.Namespace) -> None:
+    src = Path(args.path)
+    if not src.exists():
+        print(f"[ERR] Файл или папка не найдены: {src}")
+        raise SystemExit(1)
+
+    cfg = ScanPrepConfig(
+        split_spreads=not args.no_split,
+        auto_detect_spine=not args.center_split,
+        crop_margins=args.crop,
+        run_ocr=not args.no_ocr,
+        ocr_languages=args.lang,
+        force_ocr=args.force_ocr,
+    )
+
+    if src.is_dir():
+        out_dir = Path(args.out) if args.out else Path("storage/zotero")
+        processed = prepare_scans_folder(src, out_dir, cfg)
+        print(f"[OK] Обработано PDF-файлов: {len(processed)} -> {out_dir}")
+    else:
+        out_file = Path(args.out) if args.out else Path("storage/zotero") / src.name
+        prepare_scan_pdf(src, out_file, cfg)
+        print(f"[OK] Подготовленный PDF сохранён: {out_file}")
+
+
+
+
 
 def cmd_cite_suggest(args: argparse.Namespace) -> None:
     with get_connection() as conn:
@@ -394,6 +424,26 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("ocr-books",
                    help="Распознать фото книжных страниц из storage/scans/inbox/ (зелёный/жёлтый маркер + ГОСТ)").set_defaults(
         func=cmd_ocr_books)
+
+    p_prep = sub.add_parser(
+        "prepare-scans",
+        help="Разрезать PDF-развороты, опционально обрезать поля и добавить OCR-слой для Zotero",
+    )
+    p_prep.add_argument(
+        "path",
+        nargs="?",
+        default="storage/scans/raw",
+        help="Путь к PDF-файлу или папке (по умолчанию storage/scans/raw)",
+    )
+    p_prep.add_argument("--out", type=str, default="", help="Выходной файл или папка (по умолчанию storage/zotero)")
+    p_prep.add_argument("--no-split", action="store_true", help="Не разрезать альбомные развороты пополам")
+    p_prep.add_argument("--center-split", action="store_true", help="Резать строго по центру, без автопоиска корешка")
+    p_prep.add_argument("--crop", action="store_true", help="Опционально обрезать внешние поля (по умолчанию выкл.)")
+    p_prep.add_argument("--no-ocr", action="store_true", help="Пропустить распознавание текста (только нарезка)")
+    p_prep.add_argument("--lang", type=str, default="rus+eng", help="Языки OCR (например, rus+eng+deu+lat)")
+    p_prep.add_argument("--force-ocr", action="store_true", help="Перезаписать существующий текстовый слой")
+    p_prep.set_defaults(func=cmd_prepare_scans)
+
 
     p_csug = sub.add_parser("cite-suggest", help="Подобрать цитаты из книг и диссертации под ваш абзац")
     p_csug.add_argument("text", type=str, help="Ваш тезис или черновой абзац")
